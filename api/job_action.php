@@ -1,0 +1,157 @@
+<?php
+/**
+ * Worker Job Action API
+ * POST /api/job_action.php
+ *
+ * Accepts or rejects incoming bookings for the authenticated worker.
+ */
+require_once __DIR__ . '/../includes/auth.php';
+require_once __DIR__ . '/../includes/classes/BookingService.php';
+
+if (!headers_sent()) {
+    header('Content-Type: application/json; charset=utf-8');
+}
+
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    http_response_code(405);
+    echo json_encode(['success' => false, 'error' => 'Method Not Allowed. Use POST.']);
+    exit;
+}
+
+// Require worker session
+requireLogin(ROLE_WORKER);
+
+$currentUser = getCurrentUser();
+$workerId = (int)$currentUser['id'];
+
+// Check verification
+if ((empty($currentUser['email_verified_at']) || !$currentUser['is_verified'])) {
+    http_response_code(403);
+    echo json_encode([
+        'success' => false,
+        'error'   => 'Your account must be email-verified and approved by admin before managing jobs.'
+    ]);
+    exit;
+}
+
+// Support JSON or Form POST
+$rawInput = file_get_contents('php://input');
+$jsonInput = json_decode($rawInput, true);
+
+$action    = $_POST['action'] ?? ($jsonInput['action'] ?? '');
+$bookingId = (int)($_POST['booking_id'] ?? ($_POST['id'] ?? ($jsonInput['booking_id'] ?? ($jsonInput['id'] ?? 0))));
+$csrfToken = $_POST['csrf_token'] ?? ($jsonInput['csrf_token'] ?? ($_SERVER['HTTP_X_CSRF_TOKEN'] ?? ''));
+$reason    = trim((string)($_POST['reason'] ?? ($jsonInput['reason'] ?? '')));
+
+// CSRF validation
+if (!isValidCsrfToken($csrfToken)) {
+    http_response_code(403);
+    echo json_encode(['success' => false, 'error' => 'Invalid or expired CSRF token. Please refresh.']);
+    exit;
+}
+
+if (!$bookingId) {
+    http_response_code(400);
+    echo json_encode(['success' => false, 'error' => 'Valid Booking ID is required.']);
+    exit;
+}
+
+if (!in_array($action, ['accept', 'reject', 'decline'], true)) {
+    http_response_code(400);
+    echo json_encode(['success' => false, 'error' => 'Invalid action. Allowed: accept, reject, decline.']);
+    exit;
+}
+
+$pdo = getDB();
+
+try {
+    // Fetch booking
+    $stmt = $pdo->prepare("
+        SELECT b.*, c.name AS service_name, c.icon AS service_icon,
+               u.name AS customer_name, u.phone AS customer_phone
+        FROM bookings b
+        JOIN categories c ON b.category_id = c.id
+        JOIN users u ON b.customer_id = u.id
+        WHERE b.id = ?
+    ");
+    $stmt->execute([$bookingId]);
+    $booking = $stmt->fetch();
+
+    if (!$booking) {
+        http_response_code(404);
+        echo json_encode(['success' => false, 'error' => 'Booking not found.']);
+        exit;
+    }
+
+    if ((int)$booking['worker_id'] !== $workerId) {
+        http_response_code(403);
+        echo json_encode(['success' => false, 'error' => 'Access denied: this booking is not assigned to you.']);
+        exit;
+    }
+
+    if ($booking['status'] !== 'pending') {
+        http_response_code(409);
+        echo json_encode([
+            'success' => false,
+            'error'   => 'Booking is no longer pending (current status: ' . $booking['status'] . ').',
+            'current_status' => $booking['status']
+        ]);
+        exit;
+    }
+
+    $bookingService = new BookingService($pdo, $workerId, ROLE_WORKER);
+
+    if ($action === 'accept') {
+        $newStatus = $bookingService->accept($booking);
+
+        $dest = isset($booking['lat'], $booking['lng']) && $booking['lat'] !== null && $booking['lng'] !== null
+            ? ((float)$booking['lat'] . ',' . (float)$booking['lng'])
+            : ($booking['address'] . ', Bacolod City');
+        $directionsUrl = 'https://www.google.com/maps/dir/?api=1&destination=' . rawurlencode($dest);
+
+        echo json_encode([
+            'success'        => true,
+            'action'         => 'accept',
+            'status'         => $newStatus,
+            'booking_id'     => $bookingId,
+            'message'        => 'Job accepted successfully! Transitioning to active job view.',
+            'directions_url' => $directionsUrl,
+            'booking'        => [
+                'id'             => (int)$booking['id'],
+                'customer_name'  => $booking['customer_name'],
+                'customer_phone' => $booking['customer_phone'] ?? '',
+                'service_name'   => $booking['service_name'],
+                'service_icon'   => $booking['service_icon'],
+                'address'        => $booking['address'],
+                'lat'            => $booking['lat'] !== null ? (float)$booking['lat'] : null,
+                'lng'            => $booking['lng'] !== null ? (float)$booking['lng'] : null,
+                'scheduled_at'   => $booking['scheduled_at'],
+                'notes'          => $booking['notes'] ?? '',
+                'total_price'    => (float)($booking['total_price'] ?? 0.0),
+                'status'         => $newStatus,
+            ]
+        ]);
+        exit;
+    } else {
+        // reject or decline
+        $declineReason = $reason !== '' ? $reason : 'Declined via worker dispatch reception';
+        $newStatus = $bookingService->decline($booking, $declineReason);
+
+        echo json_encode([
+            'success'        => true,
+            'action'         => 'reject',
+            'status'         => 'rejected',
+            'booking_status' => $newStatus,
+            'booking_id'     => $bookingId,
+            'message'        => 'Job declined. Re-routing dispatch.',
+        ]);
+        exit;
+    }
+
+} catch (Throwable $e) {
+    http_response_code(400);
+    echo json_encode([
+        'success' => false,
+        'error'   => $e->getMessage()
+    ]);
+}

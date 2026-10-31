@@ -1,0 +1,6 @@
+{
+    "name": "empoy/skilledworkers2",
+    "require": {
+        "phpmailer/phpmailer": "^7.1"
+    }
+}

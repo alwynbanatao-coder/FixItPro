@@ -1,0 +1,2 @@
+# Block all direct web access to database directory
+Require all denied

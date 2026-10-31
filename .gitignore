@@ -1,0 +1,72 @@
+
+# ========================================
+# FIXITPRO - SECURE GITIGNORE
+# ========================================
+
+# Dependencies
+/vendor/
+# Keep composer.lock tracked
+
+# Local credentials and environment
+/includes/config.local.php
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Runtime storage and logs
+/storage/*.txt
+/storage/*.log
+/storage/private/
+/storage/logs/
+*.log
+/error_log
+
+# Uploaded user content
+/assets/uploads/**
+!/assets/uploads/**/
+!/assets/uploads/**/.htaccess
+!/assets/uploads/**/.gitkeep
+
+# Database backups, not source migrations
+/backups/
+/db/backups/
+*.sql.gz
+*.sql.zip
+*.dump
+*.bak
+*.backup
+*-backup.sql
+*-before.sql
+
+# Generated release archives
+/dist/**
+!/dist/.htaccess
+*.zip
+*.tar
+*.tar.gz
+*.7z
+
+# Scratch and temporary files
+/scratch/**
+!/scratch/.htaccess
+/tmp/
+/temp/
+/.cache/
+
+# Test output
+/coverage/
+/test-results/
+.phpunit.result.cache

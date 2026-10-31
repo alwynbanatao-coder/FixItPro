@@ -1,0 +1,8 @@
+# Prevent direct access to the local email/password-reset logs.
+# If this project is ever deployed behind Nginx instead of Apache, .htaccess has no effect there and the directory must be blocked in the Nginx config directly.
+<IfModule mod_authz_core.c>
+    Require all denied
+</IfModule>
+<IfModule !mod_authz_core.c>
+    Deny from all
+</IfModule>

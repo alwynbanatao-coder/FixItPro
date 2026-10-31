@@ -1,0 +1,486 @@
+/* ============================================================
+   FixItPro2 — Dashboard Enhancements
+   Improved sidebar, topbar, and dashboard layout
+   ============================================================ */
+
+/* ── Enhanced Sidebar ─────────────────────────────────────── */
+.sidebar {
+  box-shadow: 2px 0 8px rgba(0, 0, 0, 0.15);
+}
+
+.sidebar-header {
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.05), transparent);
+  border-bottom: 2px solid var(--border);
+}
+
+.nav-item {
+  position: relative;
+  margin-left: 0.5rem;
+  margin-right: 0.5rem;
+  border-radius: var(--radius-md);
+}
+
+.nav-item::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--color-primary);
+  border-radius: 0 3px 3px 0;
+  opacity: 0;
+  transition: opacity 0.3s ease;
+}
+
+.nav-item.active::before {
+  opacity: 1;
+}
+
+.nav-item.active {
+  background: var(--color-primary-subtle);
+  border: 1px solid rgba(234, 88, 12, 0.3);
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+.nav-item:hover {
+  background: var(--bg-card);
+  transform: translateX(2px);
+}
+
+.nav-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.logout-nav {
+  color: var(--color-danger) !important;
+  transition: all 0.3s ease;
+}
+
+.logout-nav:hover {
+  background: var(--color-danger-subtle) !important;
+  border-color: rgba(239, 68, 68, 0.3) !important;
+}
+
+/* ── Enhanced Topbar ──────────────────────────────────────– */
+.topbar {
+  background: var(--bg-secondary);
+  box-shadow: var(--shadow-xs);
+}
+
+[data-theme="light"] .topbar {
+  background: rgba(255, 255, 255, 0.95);
+  border-bottom: 1px solid var(--border);
+}
+
+.topbar-right {
+  align-items: center;
+  display: flex;
+  gap: 1rem;
+}
+
+.icon-btn {
+  transition: all 0.2s ease;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.icon-btn:hover {
+  background: var(--color-primary-subtle);
+  border-color: var(--border-accent);
+  color: var(--color-primary);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-xs);
+}
+
+.icon-btn svg {
+  transition: transform 0.2s ease;
+}
+
+.icon-btn:hover svg {
+  transform: scale(1.1);
+}
+
+.notif-badge {
+  animation: pulse-badge 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+@keyframes pulse-badge {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7); }
+  50% { box-shadow: 0 0 0 6px rgba(239, 68, 68, 0); }
+}
+
+.user-chip {
+  transition: all 0.2s ease;
+}
+
+.user-chip:hover {
+  background: var(--bg-card-hover);
+  border-color: var(--border-accent);
+}
+
+.user-avatar-sm {
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* ── User Dropdown Enhancement ────────────────────────────– */
+.user-dropdown {
+  position: relative;
+}
+
+.dropdown-menu {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  min-width: 200px;
+  padding: 0.5rem 0;
+  margin-top: 0.5rem;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+  animation: slideDown 0.3s ease-out;
+  z-index: 1000;
+}
+
+@keyframes slideDown {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.dropdown-item {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  color: var(--text-secondary);
+  font-size: 0.9rem;
+  transition: all 0.2s ease;
+  cursor: pointer;
+}
+
+.dropdown-item:hover {
+  background: var(--bg-card);
+  color: var(--text-primary);
+  padding-left: 1.25rem;
+}
+
+.dropdown-item.danger:hover {
+  background: rgba(239, 68, 68, 0.1);
+  color: var(--color-danger);
+}
+
+/* ── Dashboard Main Content ──────────────────────────────– */
+.dashboard-main {
+  background: var(--bg-primary);
+  position: relative;
+}
+
+/* ── Alert/Banner Styling ─────────────────────────────────– */
+.alert {
+  border-left: 4px solid transparent;
+  border-radius: var(--radius-md);
+  transition: border-color 0.2s ease;
+}
+
+.alert-success {
+  background: var(--color-secondary-subtle);
+  border-left-color: var(--color-secondary);
+  border-color: rgba(16, 185, 129, 0.3);
+  color: var(--color-secondary);
+}
+
+.alert-danger {
+  background: var(--color-danger-subtle);
+  border-left-color: var(--color-danger);
+  border-color: rgba(239, 68, 68, 0.3);
+  color: var(--color-danger);
+}
+
+.alert-info {
+  background: var(--color-info-subtle);
+  border-left-color: var(--color-info);
+  border-color: rgba(2, 132, 199, 0.3);
+  color: var(--color-info);
+}
+
+.alert-warning {
+  background: var(--color-warning-subtle);
+  border-left-color: var(--color-warning);
+  border-color: rgba(245, 158, 11, 0.3);
+  color: var(--color-warning);
+}
+
+/* ── Table Enhancements ───────────────────────────────────– */
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+thead {
+  background: rgba(99, 102, 241, 0.05);
+  border-bottom: 2px solid var(--border);
+}
+
+th {
+  padding: 1rem;
+  text-align: left;
+  font-weight: 600;
+  color: var(--text-primary);
+  font-size: 0.9rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+tbody tr {
+  border-bottom: 1px solid var(--border);
+  transition: all 0.2s ease;
+}
+
+tbody tr:hover {
+  background: rgba(99, 102, 241, 0.05);
+}
+
+td {
+  padding: 1rem;
+  color: var(--text-secondary);
+}
+
+/* ── Modal Enhancements ──────────────────────────────────– */
+.modal {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.7);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1001;
+  animation: fadeInOverlay 0.3s ease-out;
+}
+
+@keyframes fadeInOverlay {
+  from { background-color: rgba(0, 0, 0, 0); }
+  to { background-color: rgba(0, 0, 0, 0.7); }
+}
+
+.modal-content {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 2rem;
+  max-width: 500px;
+  width: 90%;
+  max-height: 90vh;
+  overflow-y: auto;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.4);
+  animation: slideUp 0.3s ease-out;
+}
+
+.modal-close {
+  position: absolute;
+  top: 1rem;
+  right: 1rem;
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  font-size: 1.5rem;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.modal-close:hover {
+  color: var(--text-primary);
+  transform: rotate(90deg);
+}
+
+/* ── Action Menu ──────────────────────────────────────────– */
+.action-menu {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 1rem;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+  font-size: 0.85rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.action-btn:hover {
+  background: rgba(99, 102, 241, 0.1);
+  border-color: var(--border-accent);
+  color: var(--text-primary);
+}
+
+.action-btn.danger:hover {
+  background: rgba(239, 68, 68, 0.1);
+  border-color: rgba(239, 68, 68, 0.3);
+  color: var(--color-danger);
+}
+
+/* ── Empty State ──────────────────────────────────────────– */
+.empty-state {
+  text-align: center;
+  padding: 3rem 1.5rem;
+}
+
+.empty-state-icon {
+  font-size: 4rem;
+  margin-bottom: 1rem;
+  opacity: 0.5;
+}
+
+.empty-state h3 {
+  color: var(--text-primary);
+  margin-bottom: 0.5rem;
+}
+
+.empty-state p {
+  color: var(--text-muted);
+  margin-bottom: 1.5rem;
+}
+
+/* ── Progress Bar ─────────────────────────────────────────– */
+.progress {
+  width: 100%;
+  height: 6px;
+  background: var(--bg-card);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.progress-bar {
+  height: 100%;
+  background: linear-gradient(90deg, #EA580C 0%, #C2410C 100%);
+  border-radius: 3px;
+  transition: width 0.3s ease;
+  box-shadow: 0 0 10px rgba(234, 88, 12, 0.3);
+}
+
+/* ── Responsive Dashboard Enhancements ─────────────────────– */
+@media (max-width: 1024px) {
+  .worker-profile-grid {
+    grid-template-columns: 1fr !important;
+    gap: 1.25rem !important;
+  }
+  .navigate-layout-grid {
+    grid-template-columns: 1fr !important;
+    gap: 1.25rem !important;
+  }
+}
+
+@media (max-width: 768px) {
+  .dashboard-main {
+    padding: 1rem;
+    max-width: 100vw;
+    overflow-x: clip;
+  }
+
+  /* Responsive Tables */
+  .table-wrapper {
+    border-radius: var(--radius-md);
+    margin-bottom: 1.25rem;
+    box-shadow: inset -6px 0 8px -4px rgba(0, 0, 0, 0.15);
+  }
+
+  table {
+    font-size: 0.85rem;
+    min-width: 580px;
+  }
+
+  th, td {
+    padding: 0.75rem 0.65rem;
+  }
+
+  /* Table action cells */
+  td:last-child {
+    white-space: nowrap;
+  }
+
+  .modal-content {
+    max-width: 100%;
+  }
+
+  /* Responsive Map Containers */
+  #dashMap {
+    height: 48vh !important;
+    min-height: 320px !important;
+    max-height: 500px !important;
+  }
+
+  #navMap {
+    height: 340px !important;
+  }
+
+  .map-card-wrapper {
+    min-height: 280px !important;
+    height: 42vh !important;
+  }
+
+  /* Touch target sizes */
+  .btn {
+    min-height: 38px;
+  }
+  .btn-sm {
+    min-height: 34px;
+  }
+}
+
+@media (max-width: 480px) {
+  .nav-item {
+    padding: 0.875rem 1rem;
+    font-size: 0.95rem;
+  }
+
+  .action-menu {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .action-btn {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .btn {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .btn-sm {
+    width: auto;
+  }
+
+  /* Status Filter Bar */
+  div[style*="display:flex;gap:.5rem;flex-wrap:wrap"] {
+    gap: 0.35rem !important;
+  }
+}
+

@@ -1,0 +1,183 @@
+================================================================================
+                    SKILLEDWORKERS2 - DATABASE SCHEMA & ERD
+================================================================================
+
+--------------------------------------------------------------------------------
+1. ENTITY-RELATIONSHIP DIAGRAM (ERD)
+--------------------------------------------------------------------------------
+
+      +-------------------+       1:1        +-------------------+
+      |    CATEGORIES     | <--------------+ |  WORKER_SERVICES  |
+      +-------------------+                | +-------------------+
+      | id (PK)           |                | | worker_id (PK/FK) |
+      | name              |                | | category_id(PK/FK)|
+      | icon              |                | +-------------------+
+      | description       |                |          |
+      | is_active         |                |          | M:1
+      +-------------------+                |          v
+                ^                          | +-------------------+
+                | 1:M                      | | WORKER_PROFILES   |
+                |                          | +-------------------+
+                |                          | | id (PK)           |
+      +-------------------+                | | user_id (FK)  ----|---+
+      |     BOOKINGS      |                | | bio               |   | 1:1
+      +-------------------+                | | hourly_rate       |   |
+      | id (PK)           |                | | service_radius_km |   |
+      | customer_id (FK)  |                | | avg_rating        |   |
+      | worker_id (FK)    |                | | total_jobs        |   |
+      | category_id (FK)  |                | +-------------------+   |
+      | scheduled_at      |                |                         |
+      | status            |                |                         v
+      | total_price       |                |               +-------------------+
+      +-------------------+                |       1:M     |      USERS        |
+                ^                          +-------------> |-------------------|
+                | 1:1                                      | id (PK)           |
+                |                                          | name              |
+      +-------------------+                +-------------> | email             |
+      |     REVIEWS       |                |       1:M     | password          |
+      +-------------------+                |               | role              |
+      | id (PK)           |                |               | phone             |
+      | booking_id (FK)   |                |               | address           |
+      | customer_id (FK) -|----------------+               +-------------------+
+      | worker_id (FK)   -|------------------------------------------+  ^ ^ ^
+      | rating            |                1:M                       |  | | |
+      | comment           |                                          |  | | |
+      +-------------------+                                          |  | | |
+                                                                     |  | | |
+      +-------------------+                                          |  | | |
+      |   NOTIFICATIONS   |                                          |  | | |
+      +-------------------+                                          |  | | |
+      | id (PK)           |                                          |  | | |
+      | user_id (FK)     -|------------------------------------------+--+ | |
+      | title             |               M:1                        |    | |
+      | message           |                                          |    | |
+      +-------------------+                                          |    | |
+                                                                     |    | |
+      +-------------------+                                          |    | |
+      | WORKER_LOCATIONS  |                                          |    | |
+      +-------------------+                                          |    | |
+      | worker_id (PK/FK)-|------------------------------------------+----+ |
+      | lat               |               1:1                        |      |
+      | lng               |                                          |      |
+      +-------------------+                                          |      |
+                                                                     |      |
+      +-------------------+                                          |      |
+      |    COMPLAINTS     |                                          |      |
+      +-------------------+                                          |      |
+      | id (PK)           |                                          |      |
+      | booking_id (FK)   |                                          |      |
+      | complainant (FK) -|------------------------------------------+------+
+      | against_id (FK)  -|------------------------------------------+
+      | status            |
+      +-------------------+
+
+
+--------------------------------------------------------------------------------
+2. DATABASE SCHEMA / TABLE DETAILS
+--------------------------------------------------------------------------------
+
+1. USERS (Core identity table for Customers, Workers, and Admins)
+-----------------------------------------------------------------
+- id          : INT (Primary Key)
+- name        : VARCHAR(100)
+- email       : VARCHAR(150) (Unique)
+- password    : VARCHAR(255) (Hashed)
+- role        : ENUM ('customer', 'worker', 'admin')
+- avatar      : VARCHAR(255) (Nullable)
+- phone       : VARCHAR(20)
+- address     : TEXT
+- is_active   : TINYINT(1) (Default 1)
+- is_verified : TINYINT(1) (Default 0)
+- created_at  : TIMESTAMP
+- updated_at  : TIMESTAMP
+
+2. WORKER_PROFILES (Extension table for users with role='worker')
+-----------------------------------------------------------------
+- id                : INT (Primary Key)
+- user_id           : INT (Foreign Key -> users.id) UNIQUE
+- bio               : TEXT
+- hourly_rate       : DECIMAL(10,2)
+- service_radius_km : INT (Default 10)
+- is_available      : TINYINT(1) (Default 0)
+- lat               : DECIMAL(10,8)
+- lng               : DECIMAL(11,8)
+- avg_rating        : DECIMAL(3,2)
+- total_jobs        : INT
+- total_earnings    : DECIMAL(12,2)
+
+3. CATEGORIES (Types of services offered on the platform)
+-----------------------------------------------------------------
+- id          : INT (Primary Key)
+- name        : VARCHAR(100) (e.g., Plumbing, Electrical)
+- icon        : VARCHAR(10) (Emoji or FontAwesome class)
+- description : TEXT
+- is_active   : TINYINT(1)
+- created_at  : TIMESTAMP
+
+4. WORKER_SERVICES (Many-to-Many mapping for Workers and Categories)
+-----------------------------------------------------------------
+- worker_id   : INT (Primary Key / Foreign Key -> worker_profiles.id)
+- category_id : INT (Primary Key / Foreign Key -> categories.id)
+
+5. BOOKINGS (Transactional table representing a booked job)
+-----------------------------------------------------------------
+- id             : INT (Primary Key)
+- customer_id    : INT (Foreign Key -> users.id)
+- worker_id      : INT (Foreign Key -> users.id)
+- category_id    : INT (Foreign Key -> categories.id)
+- title          : VARCHAR(200) (Nullable, legacy field retained for existing bookings)
+- scheduled_at   : DATETIME
+- proposed_time  : DATETIME (Nullable, worker-proposed reschedule time)
+- address        : TEXT
+- lat            : DECIMAL(10,8)
+- lng            : DECIMAL(11,8)
+- status         : ENUM ('pending', 'accepted', 'arrived', 'in_progress', 'completed', 'cancelled', 'reschedule_requested')
+- started_at     : DATETIME (Nullable)
+- completed_at   : DATETIME (Nullable)
+- proof_image    : VARCHAR(255) (Nullable, worker photo proof of completed job)
+- job_photo      : VARCHAR(255) (Nullable, customer photo of repair problem)
+- notes          : TEXT
+- total_price    : DECIMAL(10,2)
+- duration_hours : DECIMAL(4,2)
+- created_at     : TIMESTAMP
+- updated_at     : TIMESTAMP
+
+6. REVIEWS (Ratings and feedback left after a completed booking)
+-----------------------------------------------------------------
+- id          : INT (Primary Key)
+- booking_id  : INT (Foreign Key -> bookings.id) UNIQUE
+- customer_id : INT (Foreign Key -> users.id)
+- worker_id   : INT (Foreign Key -> users.id)
+- rating      : TINYINT (1 to 5)
+- comment     : TEXT
+- created_at  : TIMESTAMP
+
+7. WORKER_LOCATIONS (Real-time GPS tracking for active workers)
+-----------------------------------------------------------------
+- worker_id   : INT (Primary Key / Foreign Key -> users.id)
+- lat         : DECIMAL(10,8)
+- lng         : DECIMAL(11,8)
+- updated_at  : TIMESTAMP
+
+8. NOTIFICATIONS (System alerts sent to users)
+-----------------------------------------------------------------
+- id          : INT (Primary Key)
+- user_id     : INT (Foreign Key -> users.id)
+- title       : VARCHAR(200)
+- message     : TEXT
+- type        : VARCHAR(50) (e.g., 'booking', 'info')
+- is_read     : TINYINT(1) (Default 0)
+- created_at  : TIMESTAMP
+
+9. COMPLAINTS (Dispute resolution tracking)
+-----------------------------------------------------------------
+- id             : INT (Primary Key)
+- booking_id     : INT (Foreign Key -> bookings.id)
+- complainant_id : INT (Foreign Key -> users.id)
+- against_id     : INT (Foreign Key -> users.id)
+- subject        : VARCHAR(255)
+- description    : TEXT
+- status         : ENUM ('open', 'under_review', 'resolved', 'dismissed')
+- admin_notes    : TEXT
+- created_at     : TIMESTAMP
+- updated_at     : TIMESTAMP

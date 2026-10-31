@@ -1,0 +1,2 @@
+# PHP includes remain usable through require/include, never directly over HTTP.
+Require all denied

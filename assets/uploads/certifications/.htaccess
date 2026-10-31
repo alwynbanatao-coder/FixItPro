@@ -1,0 +1,10 @@
+# Private certification documents
+# Direct public HTTP access is completely blocked.
+# Access only via authenticated /api/serve_document.php?type=certification&id=X
+<IfModule mod_authz_core.c>
+    Require all denied
+</IfModule>
+<IfModule !mod_authz_core.c>
+    Order Deny,Allow
+    Deny from all
+</IfModule>
