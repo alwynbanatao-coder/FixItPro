@@ -17,11 +17,10 @@ if (!defined('MAX_UPLOAD_BYTES')) {
  * @return string                   Relative path from project root (e.g. 'assets/uploads/verifications/abc123.jpg')
  * @throws RuntimeException         On invalid upload, unacceptable MIME, or move failure
  */
-function handleSecureUpload(
+function inspectSecureUpload(
     array $file,
-    string $destinationSubdir = '',
     array $allowedMimes = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
-): string {
+): array {
     if (!isset($file['error']) || is_array($file['error'])) {
         throw new RuntimeException('Invalid file upload parameters.');
     }
@@ -38,7 +37,12 @@ function handleSecureUpload(
             throw new RuntimeException('An error occurred during file upload (Code: ' . $file['error'] . ').');
     }
 
-    if ($file['size'] > MAX_UPLOAD_BYTES) {
+    if (!is_string($file['tmp_name'] ?? null) || !is_string($file['name'] ?? null)
+        || !is_file($file['tmp_name']) || !is_readable($file['tmp_name'])) {
+        throw new RuntimeException('The uploaded file could not be read. Please upload it again.');
+    }
+    $actualSize = @filesize($file['tmp_name']);
+    if ($actualSize === false || $actualSize < 1 || $actualSize > MAX_UPLOAD_BYTES) {
         throw new RuntimeException('File size must not exceed 5MB.');
     }
 
@@ -49,7 +53,7 @@ function handleSecureUpload(
 
     // Inspect real MIME type via finfo
     $finfo = new finfo(FILEINFO_MIME_TYPE);
-    $detectedMime = $finfo->file($file['tmp_name']);
+    $detectedMime = @$finfo->file($file['tmp_name']);
 
     if (!in_array($detectedMime, $allowedMimes, true)) {
         $allowedExtStr = implode(', ', array_map(function($m) {
@@ -90,6 +94,20 @@ function handleSecureUpload(
         throw new RuntimeException('File extension does not match its detected MIME type.');
     }
 
+    $hash = @hash_file('sha256', $file['tmp_name']);
+    if (!is_string($hash)) throw new RuntimeException('The uploaded file could not be read. Please upload it again.');
+    return ['extension' => $extension, 'size' => $actualSize, 'hash' => $hash];
+}
+
+function handleSecureUpload(
+    array $file,
+    string $destinationSubdir = '',
+    array $allowedMimes = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'],
+    ?callable $beforeMove = null
+): string {
+    $checked = inspectSecureUpload($file, $allowedMimes);
+    $extension = $checked['extension'];
+    $isCli = PHP_SAPI === 'cli';
     $baseUploadDir = dirname(__DIR__) . DIRECTORY_SEPARATOR . 'assets' . DIRECTORY_SEPARATOR . 'uploads';
     $targetDir = $baseUploadDir;
     if ($destinationSubdir !== '') {
@@ -98,7 +116,7 @@ function handleSecureUpload(
     }
 
     if (!is_dir($targetDir)) {
-        if (!mkdir($targetDir, 0755, true) && !is_dir($targetDir)) {
+        if (!@mkdir($targetDir, 0755, true) && !is_dir($targetDir)) {
             throw new RuntimeException('Failed to create target upload directory.');
         }
     }
@@ -107,13 +125,20 @@ function handleSecureUpload(
     $filename = bin2hex(random_bytes(16)) . '.' . $extension;
     $destinationPath = $targetDir . DIRECTORY_SEPARATOR . $filename;
 
-    $saved = $isCli ? copy($file['tmp_name'], $destinationPath) : move_uploaded_file($file['tmp_name'], $destinationPath);
+    $relativeDir = 'assets/uploads' . ($destinationSubdir !== '' ? '/' . str_replace(['..', '/', '\\'], '', $destinationSubdir) : '');
+    $relativePath = $relativeDir . '/' . $filename;
+    // Recovery intent must be durable before a caller-coordinated filesystem move.
+    if ($beforeMove !== null) $beforeMove($relativePath);
+
+    $saved = $isCli ? @copy($file['tmp_name'], $destinationPath) : @move_uploaded_file($file['tmp_name'], $destinationPath);
     if (!$saved) {
         throw new RuntimeException('Failed to save uploaded file to destination.');
     }
 
     @chmod($destinationPath, 0644);
-
-    $relativeDir = 'assets/uploads' . ($destinationSubdir !== '' ? '/' . str_replace(['..', '/', '\\'], '', $destinationSubdir) : '');
-    return $relativeDir . '/' . $filename;
+    if (!is_readable($destinationPath) || filesize($destinationPath) !== $checked['size']
+        || !hash_equals($checked['hash'], hash_file('sha256', $destinationPath))) {
+        throw new RuntimeException('The uploaded file could not be saved completely. Please try again.');
+    }
+    return $relativePath;
 }

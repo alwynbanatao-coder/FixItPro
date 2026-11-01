@@ -1,50 +1,28 @@
 <?php
 require_once __DIR__ . '/includes/auth.php';
 redirectIfLoggedIn();
-
-$pdo = getDB();
-$token = $_GET['token'] ?? '';
-$error = '';
-
-$resetRecord = null;
-if ($token !== '') {
-    $tokenHash = hash('sha256', $token);
-    $stmt = $pdo->prepare('SELECT pr.*, u.id AS user_id, u.email, u.name FROM password_resets pr JOIN users u ON u.id = pr.user_id WHERE pr.token_hash = ? AND pr.used = 0 AND pr.expires_at > NOW() LIMIT 1');
-    $stmt->execute([$tokenHash]);
-    $resetRecord = $stmt->fetch();
-}
-
+$pdo=getDB();$token=is_string($_GET['token']??null)?$_GET['token']:'';$error='';$resetRecord=null;
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verifyCsrf();
-    $token = $_POST['token'] ?? '';
-    $newPassword = $_POST['new_password'] ?? '';
-    $confirmPassword = $_POST['confirm_password'] ?? '';
-
-    if ($token === '') {
-        $error = 'Missing reset token.';
-    } elseif (strlen($newPassword) < 6) {
-        $error = 'Password must be at least 6 characters.';
-    } elseif ($newPassword !== $confirmPassword) {
-        $error = 'Passwords do not match.';
-    } else {
-        $tokenHash = hash('sha256', $token);
-        $stmt = $pdo->prepare('SELECT pr.*, u.id AS user_id, u.email, u.name FROM password_resets pr JOIN users u ON u.id = pr.user_id WHERE pr.token_hash = ? AND pr.used = 0 AND pr.expires_at > NOW() LIMIT 1');
-        $stmt->execute([$tokenHash]);
-        $resetRecord = $stmt->fetch();
-
-        if (!$resetRecord) {
-            $error = 'This reset link is invalid or expired.';
-        } else {
-            $newHash = password_hash($newPassword, PASSWORD_DEFAULT);
-            $pdo->prepare('UPDATE users SET password = ? WHERE id = ?')->execute([$newHash, $resetRecord['user_id']]);
-            revokeTrustedDeviceToken((int)$resetRecord['user_id']);
-            $pdo->prepare('UPDATE password_resets SET used = 1 WHERE user_id = ? AND used = 0 AND expires_at > NOW()')->execute([$resetRecord['user_id']]);
-            flash('success', 'Your password has been reset. Please sign in.');
-            redirect('/login.php');
-        }
+    $token=is_string($_POST['token']??null)?$_POST['token']:'';
+    $password=is_string($_POST['new_password']??null)?$_POST['new_password']:'';
+    $confirm=is_string($_POST['confirm_password']??null)?$_POST['confirm_password']:'';
+    try {
+        if(strlen($password)<8)throw new InvalidArgumentException('Password must be at least 8 characters.');
+        if($password!==$confirm)throw new InvalidArgumentException('Passwords do not match.');
+        consumeAccountToken($pdo,$token,'reset',$password);
+        clearAuthChallenge();
+        flash('success','Your password has been reset. Please sign in.');
+        redirect('/login.php');
+    } catch(Throwable $exception) {
+        $error=$exception instanceof DomainException||$exception instanceof InvalidArgumentException?$exception->getMessage():'Could not reset your password. Please try again.';
+        if(!$exception instanceof DomainException&&!$exception instanceof InvalidArgumentException)error_log('Password reset transaction failed.');
     }
 }
-
+if(preg_match('/^[a-f0-9]{64}$/D',$token)) {
+    $q=$pdo->prepare('SELECT pr.id FROM password_resets pr JOIN users u ON u.id=pr.user_id WHERE pr.token_hash=? AND pr.used=0 AND pr.expires_at>NOW() AND u.is_active=1 LIMIT 1');
+    $q->execute([hash('sha256',$token)]);$resetRecord=$q->fetch();
+}
 $pageTitle = 'Reset Password';
 include __DIR__ . '/includes/header.php';
 ?>
@@ -82,7 +60,7 @@ include __DIR__ . '/includes/header.php';
 
         <div class="form-group">
           <label for="new_password">New Password</label>
-          <input id="new_password" type="password" name="new_password" class="form-control" placeholder="Minimum 6 characters" required>
+          <input id="new_password" type="password" name="new_password" class="form-control" placeholder="Minimum 8 characters" required>
         </div>
 
         <div class="form-group">

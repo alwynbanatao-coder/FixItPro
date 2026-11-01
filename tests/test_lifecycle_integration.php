@@ -4,7 +4,7 @@ require_once __DIR__.'/test_guard.php';
 require_once __DIR__.'/../includes/auth.php';
 require_once __DIR__.'/../includes/booking_reviews.php';
 $pdo=getDB();
-if ($pdo->query('SELECT DATABASE()')->fetchColumn()!=='fixitpro_lifecycle37_test') throw new RuntimeException('Task 3.7 database required.');
+if (!in_array($pdo->query('SELECT DATABASE()')->fetchColumn(),['fixitpro_lifecycle37_test','fixitpro_phase4_integration_test'],true)) throw new RuntimeException('Isolated lifecycle database required.');
 $input=['punctuality_rating'=>'5','quality_rating'=>'4','communication_rating'=>'3','comment'=>'Synthetic completed service review'];
 if (($argv[1]??'')==='race') {
     if(isset($argv[4]))foreach(['punctuality_rating','quality_rating','communication_rating']as$field)$input[$field]=$argv[4];

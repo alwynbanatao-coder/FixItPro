@@ -1,6 +1,6 @@
 <?php
 require_once __DIR__ . '/auth.php';
-$role = $_SESSION['user_role'] ?? null;
+$role = getCurrentUser()['role'] ?? null;
 ?>
 <?php if ($role): ?>
     </main><!-- /.dashboard-main -->
@@ -157,22 +157,8 @@ if ($flashMessages): ?>
 <script>
 document.addEventListener('DOMContentLoaded', () => {
     const flashData = <?= json_encode($flashMessages) ?>;
-    const isLight = document.documentElement.getAttribute('data-theme') === 'light';
-    const SwalToast = Swal.mixin({
-        toast: true,
-        position: 'top-end',
-        showConfirmButton: false,
-        timer: 4000,
-        timerProgressBar: true,
-        background: isLight ? '#FFFFFF' : '#171E2E',
-        color: isLight ? '#0F172A' : '#F1F5F9',
-        iconColor: undefined,
-        customClass: {
-            popup: 'swal2-toast'
-        }
-    });
     flashData.forEach(f => {
-        SwalToast.fire({ icon: f.type, title: f.message });
+        if (window.FixItToast) window.FixItToast.show({type:f.type,title:f.type === 'success' ? 'Success' : 'Notice',message:f.message});
     });
 });
 </script>

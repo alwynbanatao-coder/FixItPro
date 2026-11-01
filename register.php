@@ -4,26 +4,12 @@ require_once __DIR__ . '/includes/mailer.php';
 require_once __DIR__ . '/includes/upload_helper.php';
 redirectIfLoggedIn();
 
-// Cleanup orphaned temp registration upload files older than 30 minutes
-$_uploadDir = __DIR__ . '/assets/uploads/';
-foreach (glob($_uploadDir . 'tmp_reg_*.{jpg,jpeg,png,pdf}', GLOB_BRACE) ?: [] as $_tmpFile) {
-    if (filemtime($_tmpFile) < time() - 1800) {
-        @unlink($_tmpFile);
-    }
-}
-unset($_uploadDir, $_tmpFile);
-
-if (!empty($_GET['redirect'])) {
-    $redirectUrl = trim($_GET['redirect']);
-    if (str_starts_with($redirectUrl, '/') || str_starts_with($redirectUrl, BASE_URL)) {
-        $_SESSION['redirect_after_login'] = $redirectUrl;
-    }
-}
+if (($target = safeAuthRedirect($_GET['redirect'] ?? null)) !== null) $_SESSION['redirect_after_login'] = $target;
 
 $pdo        = getDB();
 $categories = $pdo->query('SELECT * FROM categories WHERE is_active=1')->fetchAll();
 $error      = '';
-$selectedRole = $_GET['role'] ?? 'customer';
+$selectedRole = is_string($_GET['role'] ?? null) && in_array($_GET['role'], ['customer','worker'], true) ? $_GET['role'] : 'customer';
 
 function isValidFullName($name) {
     $trimmed = trim((string)$name);
@@ -34,12 +20,12 @@ function isValidFullName($name) {
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verifyCsrf();
-    $name         = trim($_POST['name'] ?? '');
-    $email        = trim($_POST['email'] ?? '');
-    $phone        = trim($_POST['phone'] ?? '');
-    $password     = $_POST['password'] ?? '';
-    $confirm      = $_POST['confirm_password'] ?? '';
-    $selectedRole = $_POST['role'] ?? 'customer';
+    $name         = is_string($_POST['name'] ?? null) ? trim($_POST['name']) : '';
+    $email        = is_string($_POST['email'] ?? null) ? trim($_POST['email']) : '';
+    $phone        = is_string($_POST['phone'] ?? null) ? trim($_POST['phone']) : '';
+    $password     = is_string($_POST['password'] ?? null) ? $_POST['password'] : '';
+    $confirm      = is_string($_POST['confirm_password'] ?? null) ? $_POST['confirm_password'] : '';
+    $selectedRole = is_string($_POST['role'] ?? null) ? $_POST['role'] : '';
 
     if (!$name || !isValidFullName($name)) {
         $error = 'Please enter your full name (first and last name).';
@@ -47,6 +33,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $error = 'Please fill in all required fields.';
     } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
         $error = 'Please enter a valid email address.';
+    } elseif (mb_strlen($name)>100 || strlen($email)>150 || mb_strlen($phone)>20) {
+        $error = 'Name, email or phone exceeds the supported length.';
     } elseif (strlen($password) < 8) {
         $error = 'Password must be at least 8 characters.';
     } elseif ($password !== $confirm) {
@@ -60,35 +48,43 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($stmt->fetch()) {
             $error = 'An account with this email already exists.';
         } else {
+            $pending = $_SESSION['pending_register'] ?? null;
+            if (is_array($pending) && ($pending['email'] ?? '') === $email && ($pending['role'] ?? '') === $selectedRole && password_verify($password, (string)($pending['password'] ?? '')) && isset($_SESSION['login_otp'])) redirect('/verify_otp.php');
             // ── Validate and store uploaded ID document securely ──
             $idDocumentPath = null;
-            if ($selectedRole === 'worker' && isset($_FILES['id_document']) && $_FILES['id_document']['error'] === UPLOAD_ERR_OK) {
+            $uploadRecovery = null;
+            if ($selectedRole === 'worker') {
                 try {
-                    $idDocumentPath = handleSecureUpload($_FILES['id_document'], 'verifications', ['image/jpeg', 'image/png', 'application/pdf']);
+                    if (!is_array($_FILES['id_document'] ?? null)) throw new DomainException('Choose a government ID document to continue.');
+                    inspectSecureUpload($_FILES['id_document'], ['image/jpeg', 'image/png', 'application/pdf']);
+                    $uploadRecovery = new ProfileUploadRecovery('registration');
+                    $idDocumentPath = $uploadRecovery->save($_FILES['id_document'], 'verifications', ['image/jpeg', 'image/png', 'application/pdf']);
+                    $uploadRecovery->finish('awaiting_verification');
                 } catch (Throwable $e) {
-                    $error = $e->getMessage();
+                    if ($uploadRecovery) $uploadRecovery->finish('failed_retained');
+                    $error = $e instanceof DomainException || ($e instanceof RuntimeException && !$e instanceof PDOException) ? $e->getMessage() : 'Could not save your document. Please try again.';
                 }
             }
 
             if (!$error) {
                 // ── Store pending registration data & generate OTP ──────────────
-                $_SESSION['pending_register'] = [
+                $pendingRegistration = [
                     'name'             => $name,
                     'email'            => $email,
                     'phone'            => $phone,
                     'password'         => password_hash($password, PASSWORD_DEFAULT),
                     'role'             => $selectedRole,
                     'id_document_path' => $idDocumentPath,
+                    'upload_recovery'  => $uploadRecovery ? $uploadRecovery->id : null,
                 ];
-            $_SESSION['otp_mode']    = 'register';
-            $_SESSION['login_otp']   = str_pad((string)random_int(0, 999999), 6, '0', STR_PAD_LEFT);
-            $_SESSION['otp_time']    = time();
-            $_SESSION['otp_attempts']= 0;
-
-            // Local dev/demo fallback: mail() may not work, so the code is also logged to storage/mail_log.txt for testing. Do not display it in the browser.
-            $otpHtml = '<p>Your FixItPro verification code is <strong>' . e($_SESSION['login_otp']) . '</strong>.</p><p>This code expires in 5 minutes.</p>';
-            sendAppEmail($email, 'Your FixItPro verification code', $otpHtml);
-            redirect('/verify_otp.php');
+            try {
+                beginAuthOtp($pendingRegistration, 'register');
+                redirect('/verify_otp.php');
+            } catch (Throwable $exception) {
+                if ($uploadRecovery) $uploadRecovery->finish('challenge_failed_retained');
+                $error = $exception instanceof DomainException ? $exception->getMessage() : 'Could not start registration. Please try again.';
+                if (!$exception instanceof DomainException) error_log('Registration challenge could not be prepared.');
+            }
             }
         }
     }
@@ -513,7 +509,7 @@ include __DIR__ . '/includes/header.php';
             <div class="input-with-icon-wrap">
               <span class="input-icon-prefix"><?= svgIcon('user', 18) ?></span>
               <input id="name" type="text" name="name" class="form-control input-with-icon"
-                     placeholder="e.g. Juan dela Cruz" required value="<?= e($_POST['name'] ?? '') ?>" autocomplete="name">
+                     placeholder="e.g. Juan dela Cruz" required value="<?= e(is_string($_POST['name'] ?? null) ? $_POST['name'] : '') ?>" autocomplete="name">
             </div>
           </div>
           <div class="form-group">
@@ -521,7 +517,7 @@ include __DIR__ . '/includes/header.php';
             <div class="input-with-icon-wrap">
               <span class="input-icon-prefix"><?= svgIcon('phone', 18) ?></span>
               <input id="phone" type="tel" name="phone" class="form-control input-with-icon"
-                     placeholder="09171234567" value="<?= e($_POST['phone'] ?? '') ?>" autocomplete="tel">
+                     placeholder="09171234567" value="<?= e(is_string($_POST['phone'] ?? null) ? $_POST['phone'] : '') ?>" autocomplete="tel">
             </div>
           </div>
         </div>
@@ -531,7 +527,7 @@ include __DIR__ . '/includes/header.php';
           <div class="input-with-icon-wrap">
             <span class="input-icon-prefix"><?= svgIcon('mail', 18) ?></span>
             <input id="email" type="email" name="email" class="form-control input-with-icon"
-                   placeholder="you@example.com" required value="<?= e($_POST['email'] ?? '') ?>" autocomplete="email">
+                   placeholder="you@example.com" required value="<?= e(is_string($_POST['email'] ?? null) ? $_POST['email'] : '') ?>" autocomplete="email">
           </div>
         </div>
 

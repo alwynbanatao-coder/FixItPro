@@ -484,3 +484,4 @@ td {
   }
 }
 
+.alert[hidden] { display: none !important; }

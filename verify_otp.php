@@ -1,197 +1,52 @@
 <?php
 require_once __DIR__ . '/includes/auth.php';
 require_once __DIR__ . '/includes/mailer.php';
-
-$mode = $_SESSION['otp_mode'] ?? 'login';
-
-// Guards
-if ($mode === 'login' && !isset($_SESSION['pending_user'])) {
+redirectIfLoggedIn();
+$mode = $_SESSION['otp_mode'] ?? '';
+$subject = $mode === 'register' ? ($_SESSION['pending_register'] ?? null) : ($_SESSION['pending_user'] ?? null);
+if (!in_array($mode, ['login','register','email_verify'], true) || !is_array($subject) || !isset($_SESSION['login_otp'], $_SESSION['otp_time'])) {
+    clearAuthChallenge();
+    flash('info', 'Please start registration or sign-in to request a verification code.');
     redirect('/login.php');
 }
-if ($mode === 'register' && !isset($_SESSION['pending_register'])) {
-    redirect('/register.php');
-}
-
-$OTP_EXPIRY   = 300; // 5 minutes
-$RESEND_COOLDOWN = 60; // 1 minute
-$MAX_ATTEMPTS = 3;
-$error        = '';
-
-// ── Handle resend (POST action=resend) ──────────────────────────
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'resend') {
+$OTP_EXPIRY=300; $RESEND_COOLDOWN=60; $MAX_ATTEMPTS=3; $error='';
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verifyCsrf();
-
-    // Rate-limit resends — max 5 per session
-    $_SESSION['otp_resend_count'] = ($_SESSION['otp_resend_count'] ?? 0) + 1;
-    if ($_SESSION['otp_resend_count'] > 5) {
-        flash('error', 'Too many resend attempts. Please go back and try logging in again.');
-        redirect('/verify_otp.php');
-    }
-
-    // Check if cooldown has passed before allowing resend (basic security)
-    if ((time() - (int)($_SESSION['otp_time'] ?? 0)) < $RESEND_COOLDOWN) {
-        flash('error', 'Please wait before requesting a new code.');
-        redirect('/verify_otp.php');
-    }
-    
-    $_SESSION['login_otp']    = str_pad((string)random_int(0, 999999), 6, '0', STR_PAD_LEFT);
-    $_SESSION['otp_time']     = time();
-    $_SESSION['otp_attempts'] = 0;
-
-    $email = $mode === 'login' ? $_SESSION['pending_user']['email'] : $_SESSION['pending_register']['email'];
-    $otpHtml = '<p>Your FixItPro verification code is <strong>' . e($_SESSION['login_otp']) . '</strong>.</p><p>This code expires in 5 minutes.</p>';
-    sendAppEmail($email, 'Your FixItPro verification code', $otpHtml);
-    redirect('/verify_otp.php');
-}
-
-// ── Generate OTP if not present ─────────────────────────────────
-if (!isset($_SESSION['login_otp'])) {
-    $_SESSION['login_otp']    = str_pad((string)random_int(0, 999999), 6, '0', STR_PAD_LEFT);
-    $_SESSION['otp_time']     = time();
-    $_SESSION['otp_attempts'] = 0;
-}
-
-$elapsed      = time() - (int)($_SESSION['otp_time'] ?? time());
-$expired      = $elapsed >= $OTP_EXPIRY;
-$attemptsUsed = (int)($_SESSION['otp_attempts'] ?? 0);
-$attemptsLeft = max(0, $MAX_ATTEMPTS - $attemptsUsed);
-$resendAvailable = $elapsed >= $RESEND_COOLDOWN || $attemptsLeft <= 0;
-
-// ── Handle OTP verification (POST action=verify or default) ─────
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? 'verify') === 'verify') {
-    verifyCsrf();
-
-    if ($expired) {
-        $error = 'Your code has expired. Please request a new one below.';
-    } elseif ($attemptsLeft <= 0) {
-        $error = 'Too many failed attempts. Please request a new code.';
-    } else {
-        $enteredOtp = preg_replace('/[^0-9]/', '', trim($_POST['otp'] ?? ''));
-        $_SESSION['otp_attempts']++;
-        $attemptsLeft = max(0, $MAX_ATTEMPTS - (int)$_SESSION['otp_attempts']);
-
-        if ($enteredOtp === (string)$_SESSION['login_otp']) {
-            // ── SUCCESS ─────────────────────────────────────────
-            if ($mode === 'login') {
-                $user = $_SESSION['pending_user'];
-                $trustDevice = !empty($_POST['trust_device']) || !empty($_SESSION['remember_device']);
-                unset(
-                    $_SESSION['pending_user'],
-                    $_SESSION['login_otp'],
-                    $_SESSION['otp_time'],
-                    $_SESSION['otp_attempts'],
-                    $_SESSION['otp_mode'],
-                    $_SESSION['remember_device']
-                );
-
-                if ($trustDevice && ($user['role'] ?? '') !== ROLE_ADMIN) {
-                    issueTrustedDeviceToken((int)$user['id']);
-                }
-
-                loginUser($user);
-                flash('success', 'Welcome back, ' . $user['name'] . '!');
-                redirectToDashboard();
-            } else {
-                // Register mode — create the account now
-                $d   = $_SESSION['pending_register'];
-                $pdo = getDB();
-
-                $hash = $d['password']; // Already hashed in register.php before session storage
-                $stmt = $pdo->prepare('INSERT INTO users (name,email,password,role,phone) VALUES (?,?,?,?,?)');
-                $stmt->execute([$d['name'], $d['email'], $hash, $d['role'], $d['phone']]);
-                $userId = $pdo->lastInsertId();
-
-                // Handle worker profile + optional document
-                if ($d['role'] === 'worker') {
-                    $idDocument = $d['id_document_path'] ?? null;
-                    // Backward compatibility with previous registration sessions
-                    if (!$idDocument && !empty($d['id_document_tmp_path']) && file_exists($d['id_document_tmp_path'])) {
-                        $verifDir = __DIR__ . '/assets/uploads/verifications/';
-                        if (!is_dir($verifDir)) mkdir($verifDir, 0755, true);
-                        $finalName = 'id_' . time() . '_' . rand(1000, 9999) . '.' . ($d['id_document_ext'] ?? 'jpg');
-                        rename($d['id_document_tmp_path'], $verifDir . $finalName);
-                        $idDocument = 'assets/uploads/verifications/' . $finalName;
-                    }
-                    $stmt = $pdo->prepare('INSERT INTO worker_profiles (user_id, id_document) VALUES (?, ?)');
-                    $stmt->execute([$userId, $idDocument]);
-                    $workerProfileId = $pdo->lastInsertId();
-                    if ($idDocument) {
-                        $vStmt = $pdo->prepare('INSERT INTO worker_verifications (worker_id, document_type, file_path, status) VALUES (?, ?, ?, ?)');
-                        $vStmt->execute([$workerProfileId, 'Government ID', $idDocument, 'pending']);
-                    }
-                }
-
-                $user = $pdo->prepare('SELECT * FROM users WHERE id = ?');
-                $user->execute([$userId]);
-                $user = $user->fetch();
-
-                unset(
-                    $_SESSION['pending_register'],
-                    $_SESSION['login_otp'],
-                    $_SESSION['otp_time'],
-                    $_SESSION['otp_attempts'],
-                    $_SESSION['otp_mode']
-                );
-                loginUser($user);
-
-                $verificationEmailSent = false;
-                $tokenHash = null;
-                try {
-                    $token = bin2hex(random_bytes(32));
-                    $verificationUrl = buildTrustedAppUrl(
-                        defined('APP_URL') ? APP_URL : '',
-                        BASE_URL,
-                        APP_ENV,
-                        'verify-email.php',
-                        ['token' => $token]
-                    );
-                    $tokenHash = hash('sha256', $token);
-                    $pdo->prepare('INSERT INTO email_verifications (user_id, token_hash, expires_at) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 24 HOUR))')->execute([$userId, $tokenHash]);
-
-                    $subject = 'Verify your FixItPro email address';
-                    $bodyHtml = "<p>Hi " . e($d['name']) . ",</p>"
-                              . "<p>Please verify your email address to finish setting up your account:</p>"
-                              . "<p><a href=\"" . e($verificationUrl) . "\" style=\"display:inline-block;padding:10px 20px;background:#EA5800;color:#fff;text-decoration:none;border-radius:6px;font-weight:600;\">Verify Email Address</a></p>"
-                              . "<p style=\"font-size:0.875rem;color:#666;\">Or copy and paste this link in your browser:<br><a href=\"" . e($verificationUrl) . "\">" . e($verificationUrl) . "</a></p>"
-                              . "<p style=\"font-size:0.875rem;color:#999;\">This link expires in 24 hours.</p>";
-                    $verificationEmailSent = sendAppEmail($d['email'], $subject, $bodyHtml, false);
-                } catch (Throwable $e) {
-                    error_log('Verification email could not be prepared or delivered; use the authenticated resend flow.');
-                }
-
-                if (!$verificationEmailSent) {
-                    if ($tokenHash !== null) {
-                        $pdo->prepare('UPDATE email_verifications SET used = 1 WHERE user_id = ? AND token_hash = ? AND used = 0')
-                            ->execute([$userId, $tokenHash]);
-                    }
-                    error_log('Verification email delivery failed; account remains created and can request another verification email.');
-                }
-
-                if ($d['role'] === 'worker' && $verificationEmailSent) {
-                    flash('info', 'Welcome to FixItPro, ' . $d['name'] . '! A verification email has been sent. Please verify your email before you go online and before customers can book you.');
-                } elseif ($d['role'] === 'worker') {
-                    flash('error', 'Your account was created, but we could not send the verification email. Sign in and request a new verification email from your dashboard.');
-                } elseif ($verificationEmailSent) {
-                    flash('success', 'Welcome to FixItPro, ' . $d['name'] . '! A verification email has been sent. Please verify your email before booking a service.');
-                } else {
-                    flash('error', 'Your account was created, but we could not send the verification email. Sign in and request a new verification email from your dashboard.');
-                }
-                redirectToDashboard();
-            }
-        } else {
-            // Wrong code
-            if ($attemptsLeft <= 0) {
-                $error = 'Too many failed attempts. Please request a new code below.';
-            } else {
-                $pl    = $attemptsLeft === 1 ? '' : 's';
-                $error = "Incorrect code — {$attemptsLeft} attempt{$pl} remaining.";
-            }
+    try {
+        $action=$_POST['action']??'verify';
+        if ($action === 'resend') {
+            if ($mode !== 'register') currentAuthAccount(getDB(), $subject);
+            deliverAuthOtp(null, true);
+            flash('success', 'A new code was sent. The previous code is no longer valid.');
+            redirect('/verify_otp.php');
         }
+        if ($action !== 'verify') throw new DomainException('Invalid verification action.');
+        validateAuthOtp($_POST['otp'] ?? null);
+        if ($mode === 'register') {
+            $user=registerVerifiedAccount(getDB(), $subject);
+            loginUser($user);
+            flash('success', $user['role'] === ROLE_WORKER
+                ? 'Email verified and account created. Complete your worker profile and wait for administrator approval before accepting jobs.'
+                : 'Email verified and account created. Welcome to FixItPro!');
+        } else {
+            $user=currentAuthAccount(getDB(), $subject, true);
+            loginUser($user);
+            flash('success', $mode === 'email_verify' ? 'Your email is verified. Welcome to FixItPro!' : 'Welcome back, '.$user['name'].'!');
+        }
+        redirectToDashboard();
+    } catch (Throwable $exception) {
+        $error=$exception instanceof DomainException || $exception instanceof InvalidArgumentException
+            ? $exception->getMessage() : 'Could not complete verification. Please try again.';
+        if (!$exception instanceof DomainException && !$exception instanceof InvalidArgumentException) error_log('Account verification transaction failed.');
     }
 }
-
+$elapsed=max(0,time()-(int)$_SESSION['otp_time']);
+$expired=$elapsed >= $OTP_EXPIRY;
+$attemptsUsed=(int)($_SESSION['otp_attempts']??0);
+$attemptsLeft=max(0,$MAX_ATTEMPTS-$attemptsUsed);
+$resendAvailable=$elapsed >= $RESEND_COOLDOWN && (int)($_SESSION['otp_resend_count']??0)<5;
 // ── View vars ───────────────────────────────────────────────────
-if ($mode === 'login') {
+if ($mode !== 'register') {
     $email = $_SESSION['pending_user']['email'];
     $name  = $_SESSION['pending_user']['name'];
     $pendingRole = $_SESSION['pending_user']['role'] ?? '';
@@ -215,7 +70,7 @@ $maskedDestination = maskEmail($destinationEmail);
 $maskedEmail  = maskEmail($email);
 $otpTimeLeft  = max(0, $OTP_EXPIRY - (int)(time() - (int)($_SESSION['otp_time'] ?? time())));
 $attemptsLeft = max(0, $MAX_ATTEMPTS - (int)($_SESSION['otp_attempts'] ?? 0));
-$modeLabel    = $mode === 'register' ? 'Create Account' : 'Sign In';
+$modeLabel    = $mode === 'register' ? 'Create Account' : ($mode === 'email_verify' ? 'Verify Email' : 'Sign In');
 
 $pageTitle = 'Two-Step Verification';
 include __DIR__ . '/includes/header.php';
@@ -254,12 +109,17 @@ include __DIR__ . '/includes/header.php';
     text-transform: uppercase;
 }
 .otp-boxes {
-    display: flex;
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
     gap: .55rem;
     justify-content: center;
 }
 .otp-box {
-    width: 52px;
+    width: 100%;
+    max-width: 52px;
+    min-width: 0;
+    padding: 0;
+    justify-self: center;
     height: 64px;
     text-align: center;
     font-size: 1.6rem;
@@ -371,11 +231,11 @@ include __DIR__ . '/includes/header.php';
       </a>
       <div class="text-center" style="margin-bottom:.75rem">
         <span class="mode-badge <?= $mode ?>-mode" style="display:inline-flex;align-items:center;gap:.35rem;">
-          <?= $mode === 'register' ? svgIcon('user', 14) . ' Registration' : svgIcon('lock', 14) . ' Login' ?>
+          <?= $mode === 'register' ? svgIcon('user', 14) . ' Registration' : svgIcon('lock', 14) . ($mode === 'email_verify' ? ' Email' : ' Login') ?>
           Verification
         </span>
       </div>
-      <h1 style="font-size:1.6rem;margin-bottom:.375rem">Two-Step Verification</h1>
+      <h1 style="font-size:1.6rem;margin-bottom:.375rem"><?= $mode === 'login' ? 'Two-Step Verification' : 'Verify Your Email' ?></h1>
       <p style="color:var(--text-muted);font-size:.9rem">
         Code sent to <strong style="color:var(--text-primary)"><?= e($maskedEmail) ?></strong>
         <?php if ($isDemoForwarded): ?>
@@ -386,13 +246,13 @@ include __DIR__ . '/includes/header.php';
 
     <!-- Error -->
     <?php if ($error): ?>
-    <div class="alert alert-danger" id="errAlert" style="margin-bottom:1rem">
+    <div class="alert alert-danger alert-persistent" id="errAlert" style="margin-bottom:1rem">
       <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="flex-shrink:0"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
       <?= e($error) ?>
     </div>
     <?php endif; ?>
 
-    <div class="alert alert-info" style="margin-bottom:1.25rem;display:flex;gap:.75rem;align-items:center">
+    <div class="alert alert-info alert-persistent" style="margin-bottom:1.25rem;display:flex;gap:.75rem;align-items:center">
       <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
       <span>We sent a 6-digit code to <strong><?= e($maskedEmail) ?></strong><?= $isDemoForwarded ? ' (forwarded to <strong>' . e($maskedDestination) . '</strong>)' : '' ?>. Enter it below.</span>
     </div>
@@ -430,15 +290,6 @@ include __DIR__ . '/includes/header.php';
         <input type="hidden" name="action"     value="verify">
         <input type="hidden" name="otp"        id="otpHidden">
 
-        <?php if ($mode === 'login' && ($pendingRole ?? '') !== ROLE_ADMIN): ?>
-        <div style="margin-bottom:1.25rem;display:flex;align-items:center;gap:.6rem;justify-content:center;">
-          <input type="checkbox" name="trust_device" id="trustDeviceCheckbox" value="1" style="width:1.1rem;height:1.1rem;cursor:pointer;accent-color:var(--color-primary);">
-          <label for="trustDeviceCheckbox" style="font-size:.875rem;color:var(--text-primary);cursor:pointer;user-select:none;font-weight:500;">
-            Trust this device for 30 days
-          </label>
-        </div>
-        <?php endif; ?>
-
         <button type="submit" class="btn btn-primary btn-full btn-lg" id="verifyBtn"
           <?= ($expired || $attemptsLeft <= 0) ? 'disabled' : '' ?>>
           <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="margin-right:.5rem"><path d="M20 6L9 17l-5-5"/></svg>
@@ -452,7 +303,7 @@ include __DIR__ . '/includes/header.php';
           <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
           <input type="hidden" name="action"     value="resend">
           Didn't receive it?
-          <button type="submit" class="resend-btn" id="resendBtn">Send a new code</button>
+          <button type="submit" class="resend-btn" id="resendBtn" <?= (int)($_SESSION['otp_resend_count'] ?? 0)>=5?'disabled':'' ?>>Send a new code</button>
         </form>
       </div>
       <div class="resend-section <?= $resendAvailable ? 'hidden' : '' ?>" id="resendCountdownSection" style="color:var(--text-muted)">
@@ -477,6 +328,7 @@ const OTP_ISSUE_TIME= <?= (int)($_SESSION['otp_time'] ?? time()) ?>;
 const EXPIRED       = <?= $expired ? 'true' : 'false' ?>;
 const ATTEMPTS_LEFT = <?= $attemptsLeft ?>;
 const MAX_ATTEMPTS  = <?= $MAX_ATTEMPTS ?>;
+const RESENDS_LEFT = <?= max(0,5-(int)($_SESSION['otp_resend_count']??0)) ?>;
 
 // ── 6-box OTP Input ────────────────────────────────────────
 const boxes   = document.querySelectorAll('.otp-box');
@@ -568,12 +420,15 @@ const resendTimerEl  = document.getElementById('resendTimer');
 
 function pad(n) { return String(n).padStart(2, '0'); }
 
-let clientNow    = Math.floor(Date.now() / 1000);
-let elapsed      = clientNow - OTP_ISSUE_TIME;
-let remaining    = Math.max(0, OTP_EXPIRY - elapsed);
-let resendRemaining = Math.max(0, RESEND_COOLDOWN - elapsed);
+const clockAnchor=performance.now();
+const serverElapsed=Math.max(0,SERVER_TIME-OTP_ISSUE_TIME);
+let remaining=Math.max(0,OTP_EXPIRY-serverElapsed);
+let timerInterval=null;
 
 function updateTimer() {
+    const elapsed=serverElapsed+Math.floor((performance.now()-clockAnchor)/1000);
+    remaining=Math.max(0,OTP_EXPIRY-elapsed);
+    const resendRemaining=Math.max(0,RESEND_COOLDOWN-elapsed);
     // 1. Handle main OTP expiry timer
     if (EXPIRED || remaining <= 0) {
         if (timerEl) {
@@ -588,18 +443,17 @@ function updateTimer() {
             timerEl.textContent = `${m}:${pad(s)}`;
             timerEl.classList.toggle('urgent', remaining <= 60);
         }
-        remaining--;
     }
 
     // 2. Handle Resend cooldown timer
-    if (EXPIRED || ATTEMPTS_LEFT <= 0 || resendRemaining <= 0) {
+    if (resendRemaining <= 0 && RESENDS_LEFT > 0) {
         if (resendSection)   resendSection.classList.remove('hidden');
         if (resendCDSection) resendCDSection.classList.add('hidden');
     } else {
         if (resendTimerEl) {
             resendTimerEl.textContent = resendRemaining;
         }
-        resendRemaining--;
+        if(RESENDS_LEFT<=0 && resendCDSection) resendCDSection.textContent='Resend limit reached. Wait 15 minutes, then restart registration or sign-in.';
     }
     
     if ((EXPIRED || remaining <= 0) && resendRemaining <= 0) {
@@ -608,15 +462,19 @@ function updateTimer() {
 }
 
 updateTimer();
-const timerInterval = setInterval(updateTimer, 1000);
+timerInterval = setInterval(updateTimer, 1000);
 
 // ── Verify button enable/disable ───────────────────────────
+let otpSubmitting=false;
 form.addEventListener('submit', (e) => {
+    if(otpSubmitting || EXPIRED || remaining<=0 || ATTEMPTS_LEFT<=0){e.preventDefault();return;}
     if (!isComplete()) {
         e.preventDefault();
         boxes.forEach(b => b.classList.add('error-shake'));
         setTimeout(() => boxes.forEach(b => b.classList.remove('error-shake')), 500);
         boxes[0].focus();
+    } else {
+        otpSubmitting=true;verifyBtn.disabled=true;verifyBtn.textContent='Verifying…';
     }
 });
 </script>

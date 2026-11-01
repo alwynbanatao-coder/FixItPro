@@ -7,6 +7,8 @@ requireLogin(ROLE_WORKER);
 $user   = getCurrentUser();
 $pdo    = getDB();
 $wp     = getCurrentWorkerProfile();
+require_once __DIR__ . '/../includes/worker_onboarding.php';
+$onboarding = workerOnboardingSummary($pdo,$user,$wp);
 
 require_once __DIR__ . '/../includes/worker_pending_requests.php';
 $pendingBookings = getWorkerPendingRequests($pdo, (int)$user['id']);
@@ -208,36 +210,22 @@ window.FIXITPRO_SERVER_NOW_MS = <?= (int)floor(microtime(true) * 1000) ?>;
   </div>
 </div>
 
-<?php if (!$user['is_verified']): ?>
-<div class="card mb-3 bg-warning-subtle">
-  <div style="display:flex;align-items:center;gap:1rem">
-    <div style="color:var(--color-warning)"><?= svgIcon('hourglass', 32, 'icon-lg') ?></div>
-    <div>
-      <h4 style="color:var(--color-warning);margin-bottom:.25rem">Account Pending Verification</h4>
-      <p style="font-size:.875rem;margin:0">Complete your profile and submit verification documents while your account is reviewed. <a href="<?= BASE_URL ?>/worker/verification.php">Open verification</a></p>
-    </div>
-  </div>
-</div>
-<?php endif; ?>
-
-<?php if (empty($wp['service_lat']) || empty($wp['service_lng'])): ?>
-<div class="card mb-3" style="border-left:4px solid var(--color-primary);background:rgba(99,102,241,0.06);">
-  <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;">
-    <div style="display:flex;align-items:center;gap:0.85rem;">
-      <div style="color:var(--color-primary);display:flex;align-items:center;"><?= svgIcon('pin', 26) ?></div>
-      <div>
-        <h4 style="margin:0 0 0.2rem;color:var(--text-primary);font-size:0.98rem;font-weight:700;">Set Your Service Base Location</h4>
-        <p style="font-size:0.84rem;margin:0;color:var(--text-secondary);line-height:1.4;">
-          You haven't set your home or shop location pin yet. Pinned workers remain discoverable to Bacolod customers even while offline.
-        </p>
-      </div>
-    </div>
-    <a href="<?= BASE_URL ?>/worker/profile.php#location-section" class="btn btn-primary btn-sm" style="white-space:nowrap;">
-      Set Location Pin &rarr;
-    </a>
-  </div>
-</div>
-<?php endif; ?>
+<section class="card mb-3" id="workerOnboarding" aria-labelledby="onboardingTitle">
+  <h3 id="onboardingTitle"><?= $onboarding['ready'] ? 'Your setup is ready for booking requests' : 'Finish setting up your worker account' ?></h3>
+  <p style="color:var(--text-secondary);font-size:.875rem">Review your setup below. Each appointment depends on your available schedule and services.</p>
+  <ul style="list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:.75rem">
+  <?php foreach ($onboarding['items'] as $item): ?>
+    <li style="padding:.75rem;border:1px solid var(--border);border-radius:var(--radius-md);min-width:0">
+      <strong><?= $item['done'] ? '✓' : '○' ?> <?= e($item['label']) ?></strong>
+      <small style="display:block;color:var(--text-secondary);margin:.3rem 0"><?= e($item['detail']) ?></small>
+      <?php if (!$item['done'] || $item['label'] !== 'Email verified'): ?><a href="<?= e(BASE_URL.$item['url']) ?>"><?= $item['done'] ? 'Review' : 'Continue' ?></a><?php endif; ?>
+    </li>
+  <?php endforeach; ?>
+  </ul>
+  <p style="font-size:.875rem;margin:.5rem 0"><?= e($onboarding['availability']) ?></p>
+  <?php if ($onboarding['pending_certifications']): ?><p style="font-size:.875rem">Certification submissions awaiting review: <?= (int)$onboarding['pending_certifications'] ?>. <a href="<?= BASE_URL ?>/worker/verification.php">View submissions</a></p><?php endif; ?>
+  <?php if (empty($wp['service_lat']) || empty($wp['service_lng'])): ?><p style="font-size:.875rem;margin-bottom:0">Recommended: <a href="<?= BASE_URL ?>/worker/profile.php#location-section">set your service base pin</a> to help customers find you. This does not start live location sharing.</p><?php endif; ?>
+</section>
 
 <?php if ($selectedBookingId > 0 && !$activeJob): ?>
 <p class="alert alert-info alert-persistent" role="status">This selected booking has ended or is unavailable. Location sharing from this page is stopped. <a href="<?= BASE_URL ?>/worker/dashboard.php">Open the current job dashboard</a>.</p>
@@ -452,7 +440,7 @@ window.FIXITPRO_SERVER_NOW_MS = <?= (int)floor(microtime(true) * 1000) ?>;
   <?php else: ?>
   <div style="display:flex;flex-direction:column;gap:.65rem">
     <?php foreach ($upcomingBookings as $job): ?>
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;padding:.65rem 0;border-top:1px solid var(--border)">
+    <div id="booking-<?= (int)$job['id'] ?>" style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;padding:.65rem 0;border-top:1px solid var(--border)">
       <div>
         <strong><?= date('D, M j · g:i A', strtotime($job['scheduled_at'])) ?> · <?= e($job['cat_name']) ?></strong>
         <div style="font-size:.875rem;color:var(--text-secondary)"><?= e($job['customer_name']) ?> · <?= e($job['address']) ?></div>

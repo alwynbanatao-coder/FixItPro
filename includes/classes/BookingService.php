@@ -69,6 +69,12 @@ class BookingService {
     }
 
     private function notify(int $userId, string $title, string $message, string $type, string $dedupeKey): void {
+        // A later proposal/rejection is a distinct event on the same booking.
+        if (preg_match('/^booking:(\d+):(?:reschedule_|proposal_expired)/', $dedupeKey, $event)) {
+            $history = $this->pdo->prepare('SELECT id FROM booking_status_history WHERE booking_id=? ORDER BY id DESC LIMIT 1');
+            $history->execute([(int)$event[1]]);
+            $dedupeKey .= ':event:' . (int)$history->fetchColumn();
+        }
         $stmt = $this->pdo->prepare("INSERT IGNORE INTO notifications (user_id, title, message, type, dedupe_key) VALUES (?, ?, ?, ?, ?)");
         $stmt->execute([$userId, $title, $message, $type, $dedupeKey]);
     }

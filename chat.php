@@ -1,6 +1,6 @@
 <?php
 require_once __DIR__ . '/includes/auth.php';
-if (!isLoggedIn()) { redirect('/login.php'); }
+requireLogin();
 
 $pdo = getDB();
 $userId = $_SESSION['user_id'];
@@ -107,6 +107,9 @@ include __DIR__ . '/includes/header.php';
   background: var(--bg-card);
   border-top: 1px solid var(--border);
 }
+#chatStatus[hidden] { display: none !important; }
+#messageInput { min-width: 0; width: 0; }
+#chatForm > button[type="submit"] { flex: 0 0 auto; width: auto; }
 
 .chat-bubble-mine {
   background: var(--color-primary, #EA580C) !important;
@@ -124,9 +127,11 @@ include __DIR__ . '/includes/header.php';
 
 @media (max-width: 768px) {
   .messenger-wrapper {
-    height: calc(100vh - 120px);
+    height: calc(100vh - 180px);
+    height: calc(100dvh - 180px);
+    min-height: 320px;
     border-radius: 12px;
-    margin: -0.5rem -0.5rem 0;
+    margin: 0;
   }
   .messenger-feed {
     padding: 1rem;
@@ -172,7 +177,7 @@ include __DIR__ . '/includes/header.php';
   <!-- Messages Feed -->
   <div id="chatMessages" class="messenger-feed">
     <div style="text-align:center;color:var(--text-muted);font-size:0.78rem;margin:0.5rem 0 1rem;padding:0.5rem;background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius-md);">
-      <?= svgIcon('shield', 14) ?> End-to-end messaging for <strong>Booking #<?= $bookingId ?></strong>. Keep arrangements clear and professional.
+      <?= svgIcon('shield', 14) ?> Private booking conversation for <strong>Booking #<?= $bookingId ?></strong>. Keep arrangements clear and professional.
     </div>
   </div>
 
@@ -193,8 +198,9 @@ include __DIR__ . '/includes/header.php';
 
   <!-- Message Input Form -->
   <div class="messenger-input-bar">
-    <form id="chatForm" style="display:flex;gap:0.5rem;align-items:center;">
-      <input type="text" id="messageInput" class="form-control" placeholder="Type a message..." required autocomplete="off" style="flex:1;background:var(--bg-secondary);border-radius:var(--radius-full, 999px);padding:0.65rem 1.25rem;">
+    <div id="chatStatus" class="alert alert-info alert-persistent" role="status" hidden></div>
+    <form id="chatForm" data-no-loader style="display:flex;gap:0.5rem;align-items:center;">
+      <input type="text" id="messageInput" maxlength="65535" class="form-control" placeholder="Type a message..." required autocomplete="off" style="flex:1;background:var(--bg-secondary);border-radius:var(--radius-full, 999px);padding:0.65rem 1.25rem;">
       <button type="submit" class="btn btn-primary" style="padding:0.65rem 1.25rem;border-radius:var(--radius-full, 999px);display:inline-flex;align-items:center;gap:6px;font-weight:600;">
         <span>Send</span> <?= svgIcon('send', 15) ?>
       </button>
@@ -203,97 +209,8 @@ include __DIR__ . '/includes/header.php';
 </div>
 
 <script>
-const bookingId = <?= $bookingId ?>;
-const messagesContainer = document.getElementById('chatMessages');
-const chatForm = document.getElementById('chatForm');
-const messageInput = document.getElementById('messageInput');
-let lastMessageId = 0;
-
-function scrollToBottom() {
-    messagesContainer.scrollTop = messagesContainer.scrollHeight;
-}
-
-function sendQuickReply(text) {
-    messageInput.value = text;
-    chatForm.dispatchEvent(new Event('submit', { cancelable: true }));
-}
-
-function createMessageElement(msg) {
-    const wrapper = document.createElement('div');
-    wrapper.style.display = 'flex';
-    wrapper.style.flexDirection = 'column';
-    wrapper.style.maxWidth = '80%';
-    wrapper.style.alignSelf = msg.is_mine ? 'flex-end' : 'flex-start';
-
-    const bubble = document.createElement('div');
-    bubble.className = msg.is_mine ? 'chat-bubble-mine' : 'chat-bubble-theirs';
-    bubble.style.padding = '0.75rem 1.15rem';
-    bubble.style.marginBottom = '3px';
-    bubble.style.lineHeight = '1.45';
-    bubble.style.fontSize = '0.9rem';
-    bubble.style.wordBreak = 'break-word';
-    bubble.textContent = msg.message;
-
-    const time = document.createElement('div');
-    time.style.fontSize = '0.68rem';
-    time.style.color = 'var(--text-muted)';
-    time.style.alignSelf = msg.is_mine ? 'flex-end' : 'flex-start';
-    time.style.padding = '0 4px';
-    time.textContent = msg.time || '';
-
-    wrapper.appendChild(bubble);
-    wrapper.appendChild(time);
-    return wrapper;
-}
-
-async function fetchMessages() {
-    try {
-        const res = await fetch(`<?= BASE_URL ?>/api/chat.php?action=fetch&booking_id=${bookingId}&last_id=${lastMessageId}`);
-        const data = await res.json();
-
-        if (data.messages && data.messages.length > 0) {
-            let shouldScroll = (messagesContainer.scrollTop + messagesContainer.clientHeight) >= (messagesContainer.scrollHeight - 60);
-
-            data.messages.forEach(msg => {
-                if (msg.id > lastMessageId) lastMessageId = msg.id;
-                messagesContainer.appendChild(createMessageElement(msg));
-            });
-
-            if (shouldScroll || data.messages.some(m => m.is_mine)) {
-                scrollToBottom();
-            }
-        }
-    } catch (e) {
-        console.error('Error fetching messages', e);
-    }
-}
-
-chatForm.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const msg = messageInput.value.trim();
-    if (!msg) return;
-
-    messageInput.value = '';
-    messageInput.focus();
-
-    try {
-        await fetch(`<?= BASE_URL ?>/api/chat.php?action=send&booking_id=${bookingId}`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-CSRF-Token': '<?= csrf() ?>'
-            },
-            body: JSON.stringify({ message: msg, csrf_token: '<?= csrf() ?>' })
-        });
-        fetchMessages();
-    } catch (e) {
-        console.error('Error sending message', e);
-    }
-});
-
-// Initial fetch and poll
-fetchMessages().then(scrollToBottom);
-setInterval(fetchMessages, 3000);
+window.FIXITPRO_CHAT = <?= json_encode(['booking_id'=>$bookingId,'user_id'=>(int)$userId,'base_url'=>BASE_URL,'csrf_token'=>csrf()], JSON_HEX_TAG|JSON_HEX_AMP|JSON_HEX_APOS|JSON_HEX_QUOT) ?>;
 </script>
+<script src="<?= BASE_URL ?>/assets/js/chat.js?v=<?= filemtime(__DIR__.'/assets/js/chat.js') ?>" defer></script>
 
 <?php include __DIR__ . '/includes/footer.php'; ?>

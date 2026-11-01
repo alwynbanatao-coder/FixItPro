@@ -88,7 +88,7 @@ include __DIR__ . '/../includes/header.php';
     </thead>
     <tbody>
       <?php foreach ($bookings as $b): ?>
-      <tr>
+      <tr id="booking-<?= (int)$b['id'] ?>">
         <td data-label="Booking ID" style="color:var(--text-muted);font-size:.8rem">#<?= $b['id'] ?></td>
         <td data-label="Service">
           <div style="display:flex;align-items:center;gap:.5rem">
@@ -108,6 +108,7 @@ include __DIR__ . '/../includes/header.php';
             <span data-status="<?= $b['status'] ?>">
             <?= $b['status'] === 'pending' && !empty($b['is_advance_booking']) ? 'Pending Worker Confirmation' : ucwords(str_replace('_', ' ', $b['status'])) ?>
             </span>
+          <?php if ($b['status'] === 'accepted'): ?><small style="display:block;color:var(--text-muted);margin-top:.2rem"><?= empty($b['travel_started_at']) ? 'Worker confirmed. Travel has not started.' : 'Worker has started travelling.' ?></small><?php endif; ?>
           <?php if ($b['status'] === 'pending' && !empty($b['is_advance_booking'])): ?><small style="display:block;color:var(--text-muted);margin-top:.2rem">Worker was offline when requested</small><?php endif; ?>
           <?php if (!empty($bookingComplaints[$b['id']])): 
             $c = $bookingComplaints[$b['id']];
@@ -231,6 +232,8 @@ include __DIR__ . '/../includes/header.php';
             <?php endif; ?>
             <?php elseif ($b['status'] === 'reschedule_requested'): ?>
             <div style="display:flex;flex-direction:column;gap:4px;">
+                <small style="color:var(--text-secondary)">Your original appointment remains reserved until you accept a new time.</small>
+                <?php if (!empty($b['proposal_expires_at'])): ?><small>Respond by <?= e(date('M d, Y g:i A', strtotime($b['proposal_expires_at']))) ?> (Asia/Manila)</small><?php endif; ?>
                 <span style="font-size:0.75rem;color:var(--color-warning);">Proposed: <?= date('M d, Y g:i A', strtotime($b['proposed_time'])) ?></span>
                 <div style="display:flex;gap:4px;">
                     <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:inline;">

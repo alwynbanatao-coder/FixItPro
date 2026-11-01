@@ -12,7 +12,7 @@
   <?php else: ?>
   <div style="display:flex;flex-direction:column;gap:1rem">
     <?php foreach ($pendingBookings as $b): ?>
-    <div class="booking-card" data-request-id="<?= (int)$b['id'] ?>" data-dispatch-deadline="<?= e(date(DATE_ATOM, AppointmentValidator::pendingRequestDeadline($b))) ?>">
+    <div class="booking-card" id="booking-<?= (int)$b['id'] ?>" data-request-id="<?= (int)$b['id'] ?>" data-dispatch-deadline="<?= e(date(DATE_ATOM, AppointmentValidator::pendingRequestDeadline($b))) ?>">
       <div class="booking-header">
         <div>
           <h4 style="display:flex;align-items:center;gap:6px;"><?= getCategoryIconSvg($b['cat_icon'] ?? $b['cat_name'], 16) ?> <?= e($b['cat_name']) ?></h4>

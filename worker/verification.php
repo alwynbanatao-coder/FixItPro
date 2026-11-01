@@ -4,37 +4,27 @@ requireLogin(ROLE_WORKER);
 $user = getCurrentUser();
 $pdo  = getDB();
 $wp   = getCurrentWorkerProfile();
+if (!$wp) { http_response_code(503); exit('Your worker profile is unavailable. Please contact support.'); }
 $categories = $pdo->query('SELECT id,name FROM categories WHERE is_active=1 ORDER BY name')->fetchAll();
 $error = '';
 $success = '';
 
-require_once __DIR__ . '/../includes/upload_helper.php';
+require_once __DIR__ . '/../includes/worker_profile_workflows.php';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verifyCsrf();
-    $action = $_POST['upload_type'] ?? '';
     try {
-        if ($action === 'verification') {
-            $documentType = trim($_POST['document_type'] ?? '');
-            if ($documentType === '') throw new RuntimeException('Select a document type.');
-            if (empty($_FILES['document']['name'])) throw new RuntimeException('Choose a verification document to upload.');
-            $path = handleSecureUpload($_FILES['document'], 'verifications', ['image/jpeg', 'image/png', 'application/pdf']);
-            $pdo->prepare('INSERT INTO worker_verifications (worker_id,document_type,file_path,status) VALUES (?,?,?,?)')->execute([$wp['id'], $documentType, $path, 'pending']);
-            $success = 'Verification document submitted for review.';
-        } elseif ($action === 'certification') {
-            $certName = trim($_POST['cert_name'] ?? '');
-            $issuingBody = trim($_POST['issuing_body'] ?? '');
-            $categoryId = (int)($_POST['category_id'] ?? 0) ?: null;
-            if ($certName === '') throw new RuntimeException('Certification name is required.');
-            if (empty($_FILES['certificate']['name'])) throw new RuntimeException('Choose a certificate file to upload.');
-            $path = handleSecureUpload($_FILES['certificate'], 'certifications', ['image/jpeg', 'image/png', 'application/pdf']);
-            $pdo->prepare('INSERT INTO worker_certifications (worker_id,category_id,cert_name,issuing_body,file_path,status) VALUES (?,?,?,?,?,?)')->execute([$wp['id'], $categoryId, $certName, $issuingBody ?: null, $path, 'pending']);
-            $success = 'Certification submitted for review.';
-        } else {
-            throw new RuntimeException('Invalid upload request.');
-        }
+        $action = profileText($_POST, 'upload_type', 20, true);
+        if (!in_array($action, ['verification','certification'], true)) throw new DomainException('Invalid upload request.');
+        $file = $_FILES[$action === 'verification' ? 'document' : 'certificate'] ?? [];
+        submitWorkerDocument($pdo, (int)$user['id'], $action, $_POST, $file);
+        flash('success', ucfirst($action) . ' received. Check its review status below.');
+        redirect('/worker/verification.php');
     } catch (Throwable $e) {
-        $error = $e->getMessage();
+        $error = $e instanceof DomainException || $e instanceof InvalidArgumentException
+            || ($e instanceof RuntimeException && !$e instanceof PDOException)
+            ? $e->getMessage() : 'Could not save your submission. Please try again.';
+        if ($e instanceof PDOException) error_log('Worker document transaction failed.');
     }
 }
 

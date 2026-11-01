@@ -131,8 +131,8 @@ try {
         }
     }
 } catch (Throwable $e) {
-    if (!$e instanceof Exception || (in_array($action, ['accept','start_travel','mark_arrived','request_manual_arrival','approve_manual_arrival','reject_manual_arrival','start'], true) && !$e instanceof DomainException)) {
-        error_log('Booking action failed: ' . $e->getMessage());
+    if ($e instanceof PDOException || !$e instanceof Exception || (in_array($action, ['accept','start_travel','mark_arrived','request_manual_arrival','approve_manual_arrival','reject_manual_arrival','start'], true) && !$e instanceof DomainException)) {
+        error_log('Booking action failed.');
         flash('error', 'Could not update this booking. Please refresh and try again.');
     } else {
         flash('error', $e->getMessage());
@@ -140,8 +140,8 @@ try {
 }
 
 // Redirect back
-$redirectTarget = $_POST['redirect_to'] ?? '';
-if ($redirectTarget && (str_starts_with($redirectTarget, '/') || str_starts_with($redirectTarget, BASE_URL))) {
+$redirectTarget = safeAuthRedirect($_POST['redirect_to'] ?? null, $role);
+if ($redirectTarget !== null) {
     redirect($redirectTarget);
 }
 

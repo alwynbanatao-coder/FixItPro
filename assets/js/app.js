@@ -200,14 +200,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // ── Convert .alert divs (visible or hidden) → Swal toasts ──
   document.querySelectorAll('.alert').forEach(el => {
-    if (el.classList.contains('alert-persistent')) return;
+    if (el.classList.contains('alert-persistent') || el.hidden || el.style.display === 'none') return;
 
     const type = el.classList.contains('alert-success') ? 'success'
       : el.classList.contains('alert-danger') ? 'error'
         : el.classList.contains('alert-warning') ? 'warning'
           : 'info';
     const msg = el.textContent.trim();
-    if (msg) SwalToast.fire({ icon: type, title: msg });
+    if (msg) window.FixItToast.show({type,title:type === 'success' ? 'Success' : 'Notice',message:msg});
     el.remove(); // always remove - Swal handles the display
   });
 
@@ -339,95 +339,6 @@ document.addEventListener('DOMContentLoaded', () => {
     el.classList.add('badge', map[el.dataset.status] || 'badge-neutral');
   });
 
-  // ── Notification bell dropdown ─────────────────────────────
-  const notifBtn = document.getElementById('notifBtn');
-  if (notifBtn) {
-    const apiUrl = `${window.APP_BASE_URL || ''}/api/notify.php`;
-
-    notifBtn.addEventListener('click', async () => {
-      try {
-        const res = await fetch(apiUrl, { credentials: 'same-origin' });
-        if (res.status === 401) {
-          const result = await SwalDark.fire({
-            icon: 'warning',
-            title: 'Session expired',
-            text: 'Sign in again to view your notifications.',
-            confirmButtonText: 'Sign in',
-            showCancelButton: true,
-            cancelButtonText: 'Close'
-          });
-          if (result.isConfirmed) window.location.href = `${window.APP_BASE_URL || ''}/login.php`;
-          return;
-        }
-        if (!res.ok) throw new Error('Notification service unavailable');
-        const data = await res.json();
-        const notifs = data.notifications || [];
-
-        if (notifs.length === 0) {
-          SwalDark.fire({ icon: 'info', title: 'No notifications', text: 'You\'re all caught up!', confirmButtonText: 'OK' });
-          return;
-        }
-
-        const isLight = document.documentElement.getAttribute('data-theme') === 'light';
-        const html = notifs.map(n => {
-          let icon = '';
-          if (n.type === 'booking') {
-            icon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:18px;height:18px;"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2m-2-1v2m12-2v2M9 11h6m-6 4h6m-6 4h6"/></svg>';
-          } else if (n.type === 'arrival') {
-            icon = '<svg viewBox="0 0 24 24" fill="currentColor" style="width:18px;height:18px;color:#EF4444;"><path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5a2.5 2.5 0 0 1 0-5 2.5 2.5 0 0 1 0 5z"/></svg>';
-          } else if (n.type === 'review') {
-            icon = '<svg viewBox="0 0 24 24" fill="currentColor" style="width:18px;height:18px;color:#F59E0B;"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>';
-          } else {
-            icon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:18px;height:18px;color:var(--color-primary);"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
-          }
-          const itemTitleColor = n.is_read ? (isLight ? '#64748B' : '#8B949E') : (isLight ? '#0F172A' : '#F0F6FC');
-          const itemSubColor = isLight ? '#64748B' : '#8B949E';
-          return `
-          <div class="notif-modal-item">
-            <span class="notif-modal-icon">${icon}</span>
-            <div style="flex:1;min-width:0">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem">
-                <span style="font-weight:600;font-size:0.92rem;color:${itemTitleColor}">${escapeHtml(n.title)}</span>
-                <span style="font-size:0.75rem;color:${itemSubColor};white-space:nowrap;display:flex;align-items:center;gap:6px">
-                  ${escapeHtml(n.created_at)}
-                  ${!n.is_read ? '<span style="width:8px;height:8px;border-radius:50%;background:var(--color-primary);display:inline-block"></span>' : ''}
-                </span>
-              </div>
-              <div style="font-size:0.82rem;color:${itemSubColor};margin-top:0.2rem;line-height:1.4">${escapeHtml(n.message)}</div>
-            </div>
-          </div>`;
-        }).join('');
-
-        const headerMutedColor = isLight ? '#64748B' : '#8B949E';
-        const result = await SwalDark.fire({
-          title: `<span>Notifications</span> <small style="font-size:.78rem;font-weight:500;color:${headerMutedColor}">(${data.unread} unread)</small>`,
-          html: `<div style="display:flex;flex-direction:column;gap:0.25rem">${html}</div>`,
-          showConfirmButton: data.unread > 0,
-          confirmButtonText: 'Mark all as read',
-          showCancelButton: true,
-          cancelButtonText: 'Close',
-          width: 'min(640px, calc(100vw - 2rem))',
-          customClass: { popup: 'notification-popup' },
-        });
-
-        if (result.isConfirmed && data.unread > 0) {
-          const body = new URLSearchParams({ action: 'read', csrf_token: window.APP_CSRF_TOKEN || '' });
-          const readResponse = await fetch(apiUrl, {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-            body
-          });
-          if (!readResponse.ok) throw new Error('Could not update notification read state');
-          const badge = notifBtn.querySelector('.notif-badge');
-          if (badge) badge.style.display = 'none';
-          globalUnreadCount = 0;
-        }
-      } catch (err) {
-        SwalToast.fire({ icon: 'error', title: 'Notifications are temporarily unavailable' });
-      }
-    });
-  }
 
 });
 

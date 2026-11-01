@@ -3,18 +3,13 @@ require_once __DIR__ . '/includes/auth.php';
 require_once __DIR__ . '/includes/mailer.php';
 redirectIfLoggedIn();
 
-if (!empty($_GET['redirect'])) {
-    $redirectUrl = trim($_GET['redirect']);
-    if (str_starts_with($redirectUrl, '/') || str_starts_with($redirectUrl, BASE_URL)) {
-        $_SESSION['redirect_after_login'] = $redirectUrl;
-    }
-}
+if (($target = safeAuthRedirect($_GET['redirect'] ?? null)) !== null) $_SESSION['redirect_after_login'] = $target;
 
 $error = '';
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verifyCsrf();
-    $email    = trim($_POST['email'] ?? '');
-    $password = $_POST['password'] ?? '';
+    $email    = is_string($_POST['email'] ?? null) ? trim($_POST['email']) : '';
+    $password = is_string($_POST['password'] ?? null) ? $_POST['password'] : '';
 
     if (!$email || !$password) {
         $error = 'Please fill in all fields.';
@@ -50,34 +45,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (empty($user['is_active'])) {
                     $error = 'Your account has been deactivated or suspended. Please contact support.';
                 } else {
-                    $remember = !empty($_POST['remember']);
-
-                    // A valid trusted device token skips login OTP for customers and workers (admins always need OTP)
-                    if ($user['role'] !== ROLE_ADMIN && verifyTrustedDeviceToken((int)$user['id'])) {
-                        if ($remember) {
-                            issueTrustedDeviceToken((int)$user['id']);
-                        }
+                    try {
+                    // Email was already proven at registration; admins retain login step-up.
+                    if ($user['role'] !== ROLE_ADMIN && !empty($user['email_verified_at'])) {
+                        $user = currentAuthAccount($pdo, $user);
                         loginUser($user);
                         flash('success', 'Welcome back, ' . $user['name'] . '!');
-                        $target = $_SESSION['redirect_after_login'] ?? null;
-                        unset($_SESSION['redirect_after_login']);
-                        if ($target) {
-                            redirect($target);
-                        }
                         redirectToDashboard();
                     }
-
-                    $_SESSION['pending_user']    = $user;
-                    $_SESSION['otp_mode']        = 'login';
-                    $_SESSION['login_otp']       = str_pad((string)random_int(0, 999999), 6, '0', STR_PAD_LEFT);
-                    $_SESSION['otp_time']        = time();
-                    $_SESSION['otp_attempts']    = 0;
-                    $_SESSION['remember_device'] = $remember;
-
-                    // Local dev/demo fallback: mail() may not work, so the code is also logged to storage/mail_log.txt for testing. Do not display it in the browser.
-                    $otpHtml = '<p>Your FixItPro verification code is <strong>' . e($_SESSION['login_otp']) . '</strong>.</p><p>This code expires in 5 minutes.</p>';
-                    sendAppEmail($email, 'Your FixItPro verification code', $otpHtml);
+                    beginAuthOtp($user, $user['role'] === ROLE_ADMIN ? 'login' : 'email_verify');
                     redirect('/verify_otp.php');
+                    } catch (Throwable $exception) {
+                        $error = $exception instanceof DomainException ? $exception->getMessage() : 'Could not complete sign-in. Please try again.';
+                        if (!$exception instanceof DomainException) error_log('Password sign-in could not be completed.');
+                    }
                 }
             } else {
                 $error = 'Invalid email or password.';
@@ -183,7 +164,7 @@ include __DIR__ . '/includes/header.php';
           <label for="email">Email Address</label>
           <input id="email" type="email" name="email" class="form-control"
                  placeholder="you@example.com" required autocomplete="email"
-                 value="<?= e($_POST['email'] ?? '') ?>">
+                 value="<?= e(is_string($_POST['email'] ?? null) ? $_POST['email'] : '') ?>">
         </div>
 
         <div class="form-group">
@@ -193,10 +174,6 @@ include __DIR__ . '/includes/header.php';
         </div>
 
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:1.5rem">
-          <label style="display:inline-flex;align-items:center;gap:0.5rem;font-size:0.875rem;cursor:pointer;margin:0;color:var(--text-secondary);user-select:none;">
-            <input type="checkbox" name="remember" value="1" id="rememberMe" style="width:16px;height:16px;accent-color:var(--color-primary);cursor:pointer;">
-            <span>Remember me</span>
-          </label>
           <a href="<?= BASE_URL ?>/forgot-password.php" style="font-size:.875rem">Forgot password?</a>
         </div>
 

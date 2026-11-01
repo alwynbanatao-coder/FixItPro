@@ -1,6 +1,6 @@
 <?php
 require_once __DIR__ . '/../includes/auth.php';
-require_once __DIR__ . '/../includes/audit.php';
+require_once __DIR__ . '/../includes/worker_profile_workflows.php';
 requireLogin(ROLE_ADMIN);
 $pdo = getDB();
 $admin = getCurrentUser();
@@ -18,121 +18,21 @@ $page = max(1, (int)($_GET['page'] ?? 1));
 $limit = ITEMS_PER_PAGE;
 $error = '';
 
-// ── Handle Moderation Actions ───────────────────────────────
+// All review, account state, audit and notification writes commit together.
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verifyCsrf();
-    $type = $_POST['item_type'] ?? '';
-    $id = (int)($_POST['id'] ?? 0);
-    $action = $_POST['moderation_action'] ?? '';
-    $notes = trim($_POST['admin_notes'] ?? '');
-
-    // 1. Portfolio Image Moderation
-    if ($type === 'portfolio') {
-        if (!in_array($action, ['approve', 'reject'], true) || !$id || ($action === 'reject' && $notes === '')) {
-            $error = 'Invalid moderation request. Rejection notes are required.';
-        } else {
-            $newStatus = $action === 'approve' ? 'approved' : 'rejected';
-            try {
-                $pdo->beginTransaction();
-                $targetStmt = $pdo->prepare('SELECT p.*, wp.user_id, u.name AS worker_name FROM portfolio_images p JOIN worker_profiles wp ON wp.id = p.worker_id JOIN users u ON u.id = wp.user_id WHERE p.id = ? FOR UPDATE');
-                $targetStmt->execute([$id]);
-                $target = $targetStmt->fetch();
-                if (!$target || $target['status'] !== 'pending') {
-                    throw new RuntimeException('This portfolio image is no longer pending and cannot be changed.');
-                }
-
-                $pdo->prepare('UPDATE portfolio_images SET status = ?, admin_notes = ?, reviewed_by = ?, reviewed_at = NOW() WHERE id = ?')
-                    ->execute([$newStatus, $notes !== '' ? $notes : null, $admin['id'], $id]);
-
-                recordAdminAudit(
-                    $pdo,
-                    (int)$admin['id'],
-                    'portfolio.' . $newStatus,
-                    'portfolio_image',
-                    $id,
-                    $notes !== '' ? $notes : null,
-                    ['status' => $target['status'], 'admin_notes' => $target['admin_notes']],
-                    ['status' => $newStatus, 'admin_notes' => $notes !== '' ? $notes : null]
-                );
-
-                if (!empty($target['user_id'])) {
-                    $notifTitle = $newStatus === 'approved' ? 'Portfolio Image Approved' : 'Portfolio Image Not Approved';
-                    $notifMsg = $newStatus === 'approved'
-                        ? 'Your portfolio image has been approved and is now visible to customers on your public profile.'
-                        : 'Your portfolio image submission was not approved.' . ($notes !== '' ? ' Reason: ' . $notes : ' Please submit a clearer photo of your work.');
-                    $pdo->prepare("INSERT INTO notifications (user_id, title, message, type) VALUES (?, ?, ?, 'portfolio')")
-                        ->execute([$target['user_id'], $notifTitle, $notifMsg]);
-                }
-
-                $pdo->commit();
-                flash('success', 'Portfolio image ' . $newStatus . ' successfully.');
-                redirect('/admin/verifications.php?' . http_build_query(['type' => 'portfolio', 'status' => $statusFilter, 'q' => $search, 'page' => $page]));
-            } catch (Throwable $e) {
-                if ($pdo->inTransaction()) {
-                    $pdo->rollBack();
-                }
-                $error = $e->getMessage();
-            }
-        }
-    }
-
-    // 2. ID Document & Certification Moderation
-    else {
-        $table = $type === 'certification' ? 'worker_certifications' : ($type === 'verification' ? 'worker_verifications' : '');
-        if (!$table || !in_array($action, ['approve','reject'], true) || !$id || ($action === 'reject' && $notes === '')) {
-            $error = 'Invalid moderation request. Rejection notes are required.';
-        } else {
-            $newStatus = $action === 'approve' ? 'approved' : 'rejected';
-            try {
-                $pdo->beginTransaction();
-                $targetStmt = $pdo->prepare("SELECT x.status, x.admin_notes, wp.user_id, u.is_verified FROM {$table} x JOIN worker_profiles wp ON wp.id=x.worker_id JOIN users u ON u.id=wp.user_id WHERE x.id=? FOR UPDATE");
-                $targetStmt->execute([$id]);
-                $target = $targetStmt->fetch();
-                if (!$target || $target['status'] !== 'pending') {
-                    throw new RuntimeException('This submission is no longer pending and cannot be changed.');
-                }
-
-                $stmt = $pdo->prepare("UPDATE {$table} SET status=?,admin_notes=?,reviewed_by=?,reviewed_at=NOW() WHERE id=? AND status='pending'");
-                $stmt->execute([$newStatus, $notes !== '' ? $notes : null, $admin['id'], $id]);
-                if ($stmt->rowCount() !== 1) {
-                    throw new RuntimeException('This submission is no longer pending and cannot be changed.');
-                }
-                if ($type === 'verification') {
-                    $verified = $action === 'approve' ? 1 : 0;
-                    $pdo->prepare('UPDATE users SET is_verified=? WHERE id=?')->execute([$verified, $target['user_id']]);
-                }
-                recordAdminAudit(
-                    $pdo,
-                    (int)$admin['id'],
-                    $type . '.' . $newStatus,
-                    $type,
-                    $id,
-                    $action === 'reject' ? $notes : null,
-                    ['status'=>$target['status'],'is_verified'=>(int)$target['is_verified'],'admin_notes'=>$target['admin_notes']],
-                    ['status'=>$newStatus,'is_verified'=>$type === 'verification' ? ($action === 'approve' ? 1 : 0) : (int)$target['is_verified'],'admin_notes'=>$notes !== '' ? $notes : null]
-                );
-                $pdo->commit();
-            } catch (Throwable $exception) {
-                if ($pdo->inTransaction()) {
-                    $pdo->rollBack();
-                }
-                $error = $exception instanceof RuntimeException ? $exception->getMessage() : 'Unable to update this submission.';
-            }
-
-            if (!$error) {
-                if ($target['user_id']) {
-                    $notifTitle = $action === 'approve' ? 'Account Verified!' : 'Verification Update';
-                    $notifMsg   = $action === 'approve'
-                        ? 'Congratulations! Your account has been verified by an admin. You can now go online and start receiving bookings.'
-                        : 'Your ' . $type . ' submission was not approved. Please review the admin notes and re-submit your documents, or contact support.';
-                    $pdo->prepare("INSERT INTO notifications (user_id, title, message, type) VALUES (?, ?, ?, 'info')")
-                        ->execute([$target['user_id'], $notifTitle, $notifMsg]);
-                }
-
-                flash('success', ucfirst($type) . ' ' . $newStatus . '.');
-                redirect('/admin/verifications.php?' . http_build_query(['type' => $currentType, 'status' => $statusFilter, 'q' => $search, 'page' => $page]));
-            }
-        }
+    try {
+        $type = profileText($_POST, 'item_type', 20, true);
+        $id = validatedInteger($_POST['id'] ?? null, 'Submission', 1, PHP_INT_MAX);
+        $action = profileText($_POST, 'moderation_action', 20, true);
+        $notes = profileText($_POST, 'admin_notes', 65535);
+        moderateWorkerSubmission($pdo, (int)$admin['id'], $type, $id, $action, $notes);
+        flash('success', ucfirst($type) . ' ' . ($action === 'approve' ? 'approved' : 'rejected') . '.');
+        redirect('/admin/verifications.php?' . http_build_query(['type'=>$currentType,'status'=>$statusFilter,'q'=>$search,'page'=>$page]));
+    } catch (Throwable $exception) {
+        $error = $exception instanceof DomainException || $exception instanceof InvalidArgumentException
+            ? $exception->getMessage() : 'Unable to update this submission. No review changes were saved. Please try again.';
+        if (!$exception instanceof DomainException && !$exception instanceof InvalidArgumentException) error_log('Worker submission moderation transaction failed.');
     }
 }
 
@@ -218,6 +118,14 @@ if ($currentType === 'portfolio') {
         $allParams = array_merge($allParams, $certificationParams);
     }
 
+    if ($currentType === 'all') {
+        $portfolioSearch = $search === '' ? '' : ' AND (u.name LIKE ? OR u.email LIKE ? OR x.caption LIKE ?)';
+        $queries[] = "SELECT x.id,x.status,x.file_path,x.created_at,x.reviewed_at,x.admin_notes,
+            COALESCE(x.caption,'Work sample') AS submission_name,NULL AS issuing_body,u.name AS worker_name,u.email,'portfolio' AS item_type
+            FROM portfolio_images x JOIN worker_profiles wp ON wp.id=x.worker_id JOIN users u ON u.id=wp.user_id
+            WHERE 1=1{$statusSql}{$portfolioSearch}";
+        $allParams = array_merge($allParams, $verificationParams);
+    }
     $queueSql = implode(' UNION ALL ', $queries);
     $countStmt = $pdo->prepare("SELECT COUNT(*) FROM ({$queueSql}) queue_items");
     $countStmt->execute($allParams);

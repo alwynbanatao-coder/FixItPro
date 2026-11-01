@@ -2,6 +2,7 @@
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/db.php';
 require_once __DIR__ . '/svg_icons.php';
+require_once __DIR__ . '/auth_workflows.php';
 
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
@@ -64,9 +65,9 @@ function redirectToDashboard(): void {
     $role = $_SESSION['user_role'] ?? '';
     if ($role === ROLE_CUSTOMER) {
         if (!empty($_SESSION['redirect_after_login'])) {
-            $dest = $_SESSION['redirect_after_login'];
+            $dest = safeAuthRedirect($_SESSION['redirect_after_login'], ROLE_CUSTOMER);
             unset($_SESSION['redirect_after_login']);
-            redirect($dest);
+            if ($dest !== null) redirect($dest);
         }
         if (!empty($_SESSION['pending_booking'])) {
             $pb = $_SESSION['pending_booking'];
@@ -88,6 +89,9 @@ function redirectToDashboard(): void {
 
 function redirectIfLoggedIn(): void {
     if (isLoggedIn()) {
+        $user = getCurrentUser();
+        if (!$user) { $_SESSION = []; session_regenerate_id(true); return; }
+        $_SESSION['user_role'] = $user['role'];
         redirectToDashboard();
     }
 }
@@ -101,6 +105,11 @@ function getCurrentUser(): ?array {
     $stmt = $pdo->prepare('SELECT * FROM users WHERE id = ? AND is_active = 1');
     $stmt->execute([$_SESSION['user_id']]);
     $cached = $stmt->fetch() ?: null;
+    $credentialStamp = $_SESSION['auth_credential_stamp'] ?? null;
+    if ($cached && $credentialStamp !== null && (!is_string($credentialStamp)
+        || !hash_equals($credentialStamp, hash('sha256', (string)$cached['password'])))) {
+        $cached = null;
+    }
     return $cached;
 }
 
@@ -114,10 +123,13 @@ function getCurrentWorkerProfile(): ?array {
 
 // ── Login / Logout ───────────────────────────────────────────
 function loginUser(array $user): void {
+    clearAuthChallenge();
+    unset($_SESSION['csrf_token']);
     session_regenerate_id(true);
     $_SESSION['user_id']   = $user['id'];
     $_SESSION['user_name'] = $user['name'];
     $_SESSION['user_role'] = $user['role'];
+    $_SESSION['auth_credential_stamp'] = hash('sha256', (string)$user['password']);
 }
 
 function logoutUser(): void {
@@ -206,10 +218,10 @@ function verifyTrustedDeviceToken(int $userId): bool {
 function revokeTrustedDeviceToken(?int $userId = null): void {
     $pdo = getDB();
     if ($userId !== null) {
-        $pdo->prepare("DELETE FROM trusted_devices WHERE user_id = ?")->execute([$userId]);
+        $pdo->prepare("UPDATE trusted_devices SET expires_at=LEAST(expires_at,NOW()) WHERE user_id = ?")->execute([$userId]);
     } elseif (!empty($_COOKIE['fixitpro_trusted_device'])) {
         $tokenHash = hash('sha256', $_COOKIE['fixitpro_trusted_device']);
-        $pdo->prepare("DELETE FROM trusted_devices WHERE token_hash = ?")->execute([$tokenHash]);
+        $pdo->prepare("UPDATE trusted_devices SET expires_at=LEAST(expires_at,NOW()) WHERE token_hash = ?")->execute([$tokenHash]);
     }
 
     unset($_COOKIE['fixitpro_trusted_device']);

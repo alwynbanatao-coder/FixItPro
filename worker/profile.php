@@ -1,6 +1,6 @@
 <?php
 require_once __DIR__ . '/../includes/auth.php';
-require_once __DIR__ . '/../includes/upload_helper.php';
+require_once __DIR__ . '/../includes/worker_profile_workflows.php';
 require_once __DIR__ . '/../includes/account_deletion.php';
 require_once __DIR__ . '/../includes/numeric_validation.php';
 require_once __DIR__ . '/../includes/classes/BookingPricing.php';
@@ -8,6 +8,7 @@ requireLogin(ROLE_WORKER);
 $user = getCurrentUser();
 $pdo  = getDB();
 $wp   = getCurrentWorkerProfile();
+if (!$wp) { http_response_code(503); exit('Your worker profile is unavailable. Please contact support.'); }
 
 $pendingDeletionRequest = null;
 try {
@@ -34,27 +35,6 @@ $reviewBreakdown = $pdo->prepare('SELECT AVG(punctuality_rating) AS punctuality,
 $reviewBreakdown->execute([$user['id']]);
 $reviewBreakdown = $reviewBreakdown->fetch();
 
-function getRateRangeForSelectedCategories(array $selectedCats, array $categories): array {
-    $limits = [];
-    foreach ($categories as $cat) {
-        if (in_array((int)$cat['id'], $selectedCats, true)) {
-            $min = (float)($cat['suggested_min_rate'] ?? 0);
-            $max = (float)($cat['suggested_max_rate'] ?? 0);
-            if ($min > 0 || $max > 0) {
-                $limits[] = ['min' => $min, 'max' => $max];
-            }
-        }
-    }
-
-    if (!$limits) {
-        return ['min' => 0.0, 'max' => 0.0];
-    }
-
-    $minRate = min(array_map(fn($limit) => $limit['min'], $limits));
-    $maxRate = max(array_map(fn($limit) => $limit['max'], $limits));
-    return ['min' => $minRate, 'max' => $maxRate];
-}
-
 // Fetch portfolio images from the moderation-approved table.
 $stmt = $pdo->prepare("SELECT * FROM portfolio_images WHERE worker_id=? AND status <> 'archived' ORDER BY created_at DESC");
 $stmt->execute([$wp['id']]);
@@ -74,152 +54,34 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'reque
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'archive_portfolio') {
   verifyCsrf();
-  $imgId = (int)($_POST['id'] ?? 0);
-  $archiveStmt = $pdo->prepare("UPDATE portfolio_images SET status='archived' WHERE id=? AND worker_id=? AND status <> 'archived'");
-  $archiveStmt->execute([$imgId, $wp['id']]);
-  flash('success', 'Image archived from your portfolio.');
+  try {
+    $imgId = validatedInteger($_POST['id'] ?? null, 'Portfolio image', 1, PHP_INT_MAX);
+    archiveWorkerPortfolio($pdo, (int)$user['id'], $imgId);
+    flash('success', 'Image archived from your portfolio.');
+  } catch (Throwable $exception) {
+    flash('error', $exception instanceof DomainException || $exception instanceof InvalidArgumentException ? $exception->getMessage() : 'Could not archive this image. Please try again.');
+  }
   redirect('/worker/profile.php');
 }
 
 $error = ''; $success = '';
-
-function isValidFullName($name) {
-    $trimmed = trim((string)$name);
-    if ($trimmed === '') return false;
-    if (preg_match('/\s+/', $trimmed) === 0) return false;
-    return preg_match('/^[A-Za-zÀ-ÖØ-öø-ÿ\'’.-]+(?:\s+[A-Za-zÀ-ÖØ-öø-ÿ\'’.-]+)+$/u', $trimmed) === 1;
-}
-
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verifyCsrf();
-    $name         = trim($_POST['name'] ?? '');
-    $bio          = trim($_POST['bio'] ?? '');
-    $numericError = '';
     try {
-        $numeric = validateWorkerNumericFields($_POST);
-        $minimumBilling = BookingPricing::minimumDuration($_POST['minimum_billable_hours'] ?? ($wp['minimum_billable_hours'] ?? 1));
-    } catch (InvalidArgumentException $exception) {
-        $numericError = $exception->getMessage();
+        if (!empty($_POST['action'])) throw new DomainException('Invalid profile request.');
+        $result = saveWorkerProfile($pdo, (int)$user['id'], $_POST, $_FILES);
+        if ($result['password_changed']) $_SESSION['auth_credential_stamp'] = $result['credential_stamp'];
+        $_SESSION['user_name'] = trim($_POST['name']);
+        flash('success', 'Profile updated successfully.');
+        redirect('/worker/profile.php');
+    } catch (Throwable $exception) {
+        $error = $exception instanceof DomainException || $exception instanceof InvalidArgumentException
+            || ($exception instanceof RuntimeException && !$exception instanceof PDOException)
+            ? $exception->getMessage() : 'Could not save your profile. No profile changes were saved. Please try again.';
+        if ($exception instanceof PDOException) error_log('Worker profile transaction failed.');
     }
-    $hourly_rate = $numeric['hourly_rate'] ?? 0;
-    $service_radius = $numeric['service_radius_km'] ?? 10;
-    $phone        = trim($_POST['phone'] ?? '');
-    $address      = trim($_POST['address'] ?? '');
-    $serviceLatRaw = trim($_POST['service_lat'] ?? '');
-    $serviceLngRaw = trim($_POST['service_lng'] ?? '');
-    $serviceLat = $serviceLatRaw === '' ? null : (float)$serviceLatRaw;
-    $serviceLng = $serviceLngRaw === '' ? null : (float)$serviceLngRaw;
-    $acceptsAdvance = isset($_POST['accepts_advance_booking']) ? 1 : 0;
-    $selectedCats = array_values(array_unique(array_map('intval', $_POST['services'] ?? [])));
-    $primarySkill = isset($_POST['primary_skill']) ? (int)$_POST['primary_skill'] : 0;
-
-    if ($numericError !== '') {
-        $error = $numericError;
-    } elseif (!isValidFullName($name)) {
-        $error = 'Please enter your full name (first and last name).';
-    } elseif (($serviceLat === null) !== ($serviceLng === null)) {
-      $error = 'Enter both saved service-location coordinates, or leave both blank.';
-    } elseif ($serviceLat !== null && function_exists('isWithinBacolodBoundary') && !isWithinBacolodBoundary($serviceLat, $serviceLng)) {
-      $error = 'Your saved service location must be within Bacolod City.';
-    } else {
-        if ($primarySkill && !in_array($primarySkill, $selectedCats, true)) {
-            array_unshift($selectedCats, $primarySkill);
-        }
-        $selectedCats = array_values(array_unique(array_map('intval', $selectedCats)));
-
-        if (!(int)$user['is_verified'] && $selectedCats) {
-            $rateLimits = getRateRangeForSelectedCategories($selectedCats, $categories);
-            if ($rateLimits['max'] > 0) {
-                $hourly_rate = max((float)$rateLimits['min'], min((float)$hourly_rate, (float)$rateLimits['max']));
-            }
-        }
-
-        if (!(int)$user['is_verified'] && $hourly_rate > NONVERIFIED_MAX_HOURLY_RATE) {
-          $hourly_rate = NONVERIFIED_MAX_HOURLY_RATE;
-          flash('success', 'Unverified workers are capped at ₱' . number_format(NONVERIFIED_MAX_HOURLY_RATE, 0) . '/hr. Full pricing control unlocks after verification.');
-        }
-
-        $experience_years = $numeric['experience_years'];
-        $certifications = trim($_POST['certifications'] ?? '');
-
-        $pdo->prepare('UPDATE users SET name=?, phone=?,address=? WHERE id=?')->execute([$name,$phone,$address,$user['id']]);
-        $pdo->prepare('UPDATE worker_profiles SET bio=?,hourly_rate=?,minimum_billable_hours=?,service_radius_km=?,experience_years=?,certifications=?,service_lat=?,service_lng=?,accepts_advance_booking=? WHERE user_id=?')
-          ->execute([$bio,$hourly_rate,$minimumBilling,$service_radius,$experience_years,$certifications,$serviceLat,$serviceLng,$acceptsAdvance,$user['id']]);
-
-        // Handle password update if provided
-        $currentPassword = $_POST['current_password'] ?? '';
-        $newPassword = $_POST['new_password'] ?? '';
-        $confirmPassword = $_POST['confirm_password'] ?? '';
-        
-        if ($newPassword) {
-            if (!$currentPassword) {
-                $error = 'Please enter your current password to set a new one.';
-            } elseif ($newPassword !== $confirmPassword) {
-                $error = 'New passwords do not match.';
-            } elseif (strlen($newPassword) < 6) {
-                $error = 'New password must be at least 6 characters.';
-            } else {
-                $stmt = $pdo->prepare('SELECT password FROM users WHERE id=?');
-                $stmt->execute([$user['id']]);
-                $dbPass = $stmt->fetchColumn();
-                
-                if (!password_verify($currentPassword, $dbPass)) {
-                    $error = 'Current password is incorrect.';
-                } else {
-                    $hash = password_hash($newPassword, PASSWORD_DEFAULT);
-                    $pdo->prepare('UPDATE users SET password=? WHERE id=?')->execute([$hash, $user['id']]);
-                    revokeTrustedDeviceToken((int)$user['id']);
-                    // Handled gracefully below
-                }
-            }
-        }
-
-        // Update services
-        $pdo->prepare('DELETE FROM worker_services WHERE worker_id=?')->execute([$wp['id']]);
-        foreach ($selectedCats as $catId) {
-            $pdo->prepare('INSERT IGNORE INTO worker_services (worker_id,category_id) VALUES (?,?)')->execute([$wp['id'],(int)$catId]);
-        }
-    }
-    
-    // Handle Portfolio Uploads
-    if (!$error && isset($_FILES['portfolio_images']) && !empty($_FILES['portfolio_images']['name'][0])) {
-        $files = $_FILES['portfolio_images'];
-        for ($i = 0; $i < count($files['name']); $i++) {
-            if ($files['error'][$i] === UPLOAD_ERR_OK) {
-                $singleFile = [
-                    'name'     => $files['name'][$i],
-                    'type'     => $files['type'][$i] ?? '',
-                    'tmp_name' => $files['tmp_name'][$i],
-                    'error'    => $files['error'][$i],
-                    'size'     => $files['size'][$i],
-                ];
-                try {
-                    $savedPath = handleSecureUpload($singleFile, 'portfolio', ['image/jpeg', 'image/png', 'image/webp']);
-                    $pdo->prepare('INSERT INTO portfolio_images (worker_id, file_path, status) VALUES (?, ?, "pending")')
-                        ->execute([$wp['id'], $savedPath]);
-                } catch (Throwable $e) {
-                    $error = $e->getMessage();
-                    break;
-                }
-            }
-        }
-    }
-
-    if (!$error) {
-        $success = 'Profile updated successfully.';
-    }
-    $wp = getCurrentWorkerProfile();
-    $user = getCurrentUser();
-    $myServiceIds = $selectedCats;
-    if ($primarySkill && in_array($primarySkill, $myServiceIds, true)) {
-        $myServiceIds = array_values(array_unique(array_merge([$primarySkill], array_diff($myServiceIds, [$primarySkill]))));
-    }
-
-    // Refresh portfolio from the moderation-approved table.
-    $stmt = $pdo->prepare("SELECT * FROM portfolio_images WHERE worker_id=? AND status <> 'archived' ORDER BY created_at DESC");
-    $stmt->execute([$wp['id']]);
-    $portfolioImages = $stmt->fetchAll();
 }
+$profileRevision = workerProfileRevision($pdo, $user, $wp);
 
 $pageTitle = 'My Profile';
 $extraHead = '<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">';
@@ -312,6 +174,7 @@ include __DIR__ . '/../includes/header.php';
   <div class="card">
     <h3 style="margin-bottom:1.5rem">Edit Profile</h3>
     <form method="POST" enctype="multipart/form-data" data-loading>
+      <input type="hidden" name="profile_revision" value="<?= e($profileRevision) ?>">
       <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
 
       <div class="form-row">
@@ -370,7 +233,7 @@ include __DIR__ . '/../includes/header.php';
         <small class="form-text">This controls how far customers can see your service location in matching results.</small>
       </div>
 
-      <div class="form-group" style="background:var(--bg-secondary);padding:1.25rem;border-radius:var(--radius-md);border:1px solid var(--border);">
+      <div class="form-group" id="location-section" style="background:var(--bg-secondary);padding:1.25rem;border-radius:var(--radius-md);border:1px solid var(--border);">
         <label style="font-weight:600;display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;">
           <span style="display:inline-flex;align-items:center;gap:6px;"><?= svgIcon('pin', 16) ?> Saved Base Service Location (Bacolod City)</span>
           <button type="button" id="btnUseCurrentLoc" class="btn btn-secondary btn-sm" style="display:inline-flex;align-items:center;gap:4px;">
@@ -449,11 +312,11 @@ include __DIR__ . '/../includes/header.php';
       <div class="form-row">
         <div class="form-group">
           <label for="new_password">New Password</label>
-          <input id="new_password" type="password" name="new_password" class="form-control" placeholder="Min. 6 characters">
+          <input id="new_password" type="password" name="new_password" class="form-control" placeholder="Min. 8 characters">
         </div>
         <div class="form-group">
           <label for="confirm_password">Confirm New Password</label>
-          <input id="confirm_password" type="password" name="confirm_password" class="form-control" placeholder="Min. 6 characters">
+          <input id="confirm_password" type="password" name="confirm_password" class="form-control" placeholder="Min. 8 characters">
         </div>
       </div>
 

@@ -1,28 +1,14 @@
 <?php
 require_once __DIR__ . '/includes/auth.php';
-
-$pdo = getDB();
-$token = $_GET['token'] ?? '';
-$error = '';
-
-$verification = null;
-if ($token !== '') {
-    $tokenHash = hash('sha256', $token);
-    $stmt = $pdo->prepare('SELECT ev.*, u.id AS user_id, u.email, u.name FROM email_verifications ev JOIN users u ON u.id = ev.user_id WHERE ev.token_hash = ? AND ev.used = 0 AND ev.expires_at > NOW() LIMIT 1');
-    $stmt->execute([$tokenHash]);
-    $verification = $stmt->fetch();
-}
-
-if ($verification) {
-    $pdo->prepare('UPDATE users SET email_verified_at = NOW() WHERE id = ?')->execute([$verification['user_id']]);
-    $pdo->prepare('UPDATE email_verifications SET used = 1 WHERE user_id = ? AND used = 0')->execute([$verification['user_id']]);
-    flash('success', 'Your email has been verified successfully.');
-    if (isLoggedIn()) {
-        redirectToDashboard();
-    }
+$pdo=getDB();
+try {
+    consumeAccountToken($pdo,$_GET['token']??null,'verify');
+    flash('success','Your email has been verified successfully.');
+    if(isLoggedIn()) redirectToDashboard();
     redirect('/login.php');
+} catch (Throwable $exception) {
+    if (!$exception instanceof DomainException) error_log('Email verification transaction could not be completed.');
 }
-
 $pageTitle = 'Verify Email';
 include __DIR__ . '/includes/header.php';
 ?>
