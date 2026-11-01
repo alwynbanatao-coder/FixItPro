@@ -3,7 +3,7 @@ ob_start();
 require_once __DIR__.'/test_guard.php';
 require_once __DIR__.'/../includes/auth.php';
 require_once __DIR__.'/../includes/mailer.php';
-$pdo=getDB();if(!in_array($pdo->query('SELECT DATABASE()')->fetchColumn(),['fixitpro_auth41_test','fixitpro_profile42_test','fixitpro_phase4_integration_test'],true))throw new RuntimeException('Auth test database required.');
+$pdo=getDB();if(!in_array($pdo->query('SELECT DATABASE()')->fetchColumn(),['fixitpro_auth41_test','fixitpro_profile42_test','fixitpro_phase4_integration_test','fixitpro_discovery52_test','fixitpro_eligibility53_test','fixitpro_scoring54_test','fixitpro_explanation55_test','fixitpro_phase5_final_run_test'],true))throw new RuntimeException('Auth test database required.');
 $checks=0;function authCheck(bool $ok,string $label):void{global $checks;if(!$ok)throw new RuntimeException('FAIL: '.$label);$checks++;echo "PASS: $label\n";}
 function authReject(callable $fn):bool{try{$fn();return false;}catch(DomainException|InvalidArgumentException $e){return true;}}
 $tag=bin2hex(random_bytes(5));$password=bin2hex(random_bytes(12));

@@ -213,25 +213,14 @@ class AppointmentValidator {
             }
         }
 
-        // 9. Job Location, Bacolod Boundary & Service Radius
+        // 9. Citywide coverage; worker distance is not an eligibility restriction.
         $lat = $options['lat'] ?? null;
         $lng = $options['lng'] ?? null;
-        if ($lat !== null && $lng !== null) {
-            if (function_exists('isWithinBacolodBoundary') && !isWithinBacolodBoundary((float)$lat, (float)$lng)) {
-                return ['valid' => false, 'reason' => 'The requested booking location is outside the Bacolod City service boundary. FixItPro exclusively serves Bacolod City.'];
-            }
-
-            $radiusKm = (isset($worker['service_radius_km']) && $worker['service_radius_km'] !== null) ? (float)$worker['service_radius_km'] : 0.0;
-            if ($radiusKm > 0) {
-                $baseLat = $worker['service_lat'] ?? $worker['profile_lat'];
-                $baseLng = $worker['service_lng'] ?? $worker['profile_lng'];
-                if ($baseLat !== null && $baseLng !== null) {
-                    $dist = self::haversine((float)$lat, (float)$lng, (float)$baseLat, (float)$baseLng);
-                    if ($dist > $radiusKm) {
-                        return ['valid' => false, 'reason' => "The service address is outside this worker’s operating radius (" . round($dist, 1) . " km away; maximum radius is {$radiusKm} km)."];
-                    }
-                }
-            }
+        if (($lat === null) !== ($lng === null)) {
+            return ['valid'=>false, 'reason'=>'The service location must include both latitude and longitude.'];
+        }
+        if ($lat !== null && !isWithinBacolodBoundary($lat, $lng)) {
+            return ['valid'=>false, 'reason'=>'The requested booking location is outside the Bacolod City service boundary or has invalid coordinates.'];
         }
 
         // 10. Interval Overlap & Buffer Conflicts with Active Bookings

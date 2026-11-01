@@ -46,37 +46,7 @@ if (!defined('DSS_WEIGHT_AVAILABILITY')) define('DSS_WEIGHT_AVAILABILITY', 0.20)
 if (!defined('DSS_BAYESIAN_M'))          define('DSS_BAYESIAN_M', 3);
 if (!defined('DSS_BAYESIAN_PRIOR'))      define('DSS_BAYESIAN_PRIOR', 3.5);
 
-function getBacolodBoundaryPolygon(): array {
-    return [
-        [10.7320, 122.9500], // Northwest coast (Bata boundary)
-        [10.7300, 122.9900], // North (Talisay boundary / Matab-ang)
-        [10.7180, 123.0300], // Northeast (Estefania / Talisay hills)
-        [10.6900, 123.0750], // East (Alangilan foothills / Murcia border)
-        [10.6400, 123.0800], // Southeast (Granada / Vista Alegre eastern hills)
-        [10.6050, 123.0500], // Southeast (Mansilingan / Felisa / Murcia border)
-        [10.5800, 123.0100], // South (Cabug / Handumanan / Bago City boundary)
-        [10.5600, 122.9400], // South coast (Sum-ag / Pahanocoy / Bago boundary)
-        [10.5750, 122.9050], // Southwest coast (Punta Taytay shoreline)
-        [10.6250, 122.9220], // West coast (Tangub / Singcang / Reclamation)
-        [10.6800, 122.9380], // Northwest coast (Downtown port / Banago shoreline)
-        [10.7320, 122.9500], // Close boundary polygon
-    ];
-}
-
-function isWithinBacolodBoundary(float $lat, float $lng): bool {
-    if ($lat == 0.0 && $lng == 0.0) return false;
-    $polygon = getBacolodBoundaryPolygon();
-    $inside = false;
-    $count = count($polygon);
-    for ($i = 0, $j = $count - 1; $i < $count; $j = $i++) {
-        $xi = $polygon[$i][1]; $yi = $polygon[$i][0];
-        $xj = $polygon[$j][1]; $yj = $polygon[$j][0];
-        $intersect = (($yi > $lat) !== ($yj > $lat))
-            && ($lng < ($xj - $xi) * ($lat - $yi) / ($yj - $yi) + $xi);
-        if ($intersect) $inside = !$inside;
-    }
-    return $inside;
-}
+require_once __DIR__ . '/service_area.php';
 
 function getBacolodBarangayCoordinates(): array {
     return [

@@ -173,7 +173,7 @@ include __DIR__ . '/../includes/header.php';
 
   let currentTileLayer = null;
 
-  // Service Radius covering all Bacolod City barangays including Vista Alegre and Alangilan (~9.2 km)
+  // Decorative orientation circle, never a service-eligibility boundary.
   const bacolodCircle = L.circle(BACOLOD_CENTER, {
       radius: 9200,
       color: '#EA580C',
@@ -181,11 +181,13 @@ include __DIR__ . '/../includes/header.php';
       dashArray: '6, 6',
       fillColor: '#EA580C',
       fillOpacity: 0.05
-  }).addTo(map).bindPopup('<strong>Bacolod City Service Scope</strong><br>Covers Downtown, Vista Alegre, Alangilan & surrounding barangays');
+  }).addTo(map).bindPopup('<strong>Map orientation circle</strong><br>Illustrative only. The purple outline shows the mapped city boundary.');
 
-  // Zoom directly to frame entire Bacolod City circle
+  const cityBoundary = L.polygon(<?= json_encode(getBacolodBoundaryPolygon()) ?>, {color:'#6366F1',weight:2,fillOpacity:0.03})
+    .addTo(map).bindTooltip('Bacolod City administrative boundary · © OpenStreetMap contributors');
+  // Frame the administrative boundary, not the display circle.
   function fitToBacolod() {
-      map.fitBounds(bacolodCircle.getBounds().pad(0.04));
+      map.fitBounds(cityBoundary.getBounds().pad(0.04));
   }
   fitToBacolod();
 
@@ -308,6 +310,10 @@ include __DIR__ . '/../includes/header.php';
   function loadNearbyWorkers(lat, lng) {
     fetch('<?= BASE_URL ?>/api/dss.php?lat=' + lat + '&lng=' + lng + '&category=0')
       .then(r => r.json()).then(data => {
+        if (data.error) {
+          workerListEl.textContent = data.error;
+          return;
+        }
         const workers = data.workers || [];
         renderWorkerList(workers);
         workers.forEach(w => {

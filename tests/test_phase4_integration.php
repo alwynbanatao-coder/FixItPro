@@ -1,7 +1,7 @@
 <?php
 ob_start();require_once __DIR__.'/test_guard.php';
 require_once __DIR__.'/../includes/auth.php';require_once __DIR__.'/../includes/messaging.php';require_once __DIR__.'/../includes/notification_workflows.php';require_once __DIR__.'/../includes/worker_onboarding.php';require_once __DIR__.'/../includes/classes/BookingService.php';
-$pdo=getDB();if(DB_NAME!=='fixitpro_phase4_integration_test'||$pdo->query('SELECT DATABASE()')->fetchColumn()!==DB_NAME)throw new RuntimeException('Exact integration test database required.');
+$pdo=getDB();if(!in_array(DB_NAME,['fixitpro_phase4_integration_test','fixitpro_discovery52_test','fixitpro_eligibility53_test','fixitpro_scoring54_test','fixitpro_explanation55_test','fixitpro_phase5_final_run_test'],true)||$pdo->query('SELECT DATABASE()')->fetchColumn()!==DB_NAME)throw new RuntimeException('Exact integration test database required.');
 if(($argv[1]??'')==='race'){$r=json_decode(stream_get_contents(STDIN),true);try{sendBookingMessage($pdo,$r['user'],$r['booking'],$r['text'],$r['request']);echo 'sent';}catch(Throwable $e){echo 'failed';exit(1);}exit;}
 $checks=0;$check=function(bool $ok,string $label)use(&$checks){if(!$ok)throw new RuntimeException('FAIL: '.$label);$checks++;echo "PASS: $label\n";};
 $reject=function(callable $fn):bool{try{$fn();return false;}catch(Throwable $e){return true;}};

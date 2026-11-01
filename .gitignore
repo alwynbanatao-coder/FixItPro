@@ -71,3 +71,4 @@ Thumbs.db
 /test-results/
 .phpunit.result.cache
 /.playwright-cli/
+/output/

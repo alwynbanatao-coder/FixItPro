@@ -108,10 +108,7 @@ function getSelectedWorker(override = null) {
             return found;
         }
     }
-    if (window.BOOKING_CONFIG && window.BOOKING_CONFIG.preselectedWorker) {
-        selectedWorker = window.BOOKING_CONFIG.preselectedWorker;
-        return selectedWorker;
-    }
+
     return null;
 }
 
@@ -146,17 +143,22 @@ function getWorkerRatingDisplay(worker) {
 }
 
 function isWithinBacolodPolygon(lat, lng, bacolodPolygon) {
-    const poly = bacolodPolygon || (window.BOOKING_CONFIG && window.BOOKING_CONFIG.bacolodPolygon);
-    if (!poly || poly.length === 0) return true;
-    let inside = false;
-    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-        const xi = poly[i][0], yi = poly[i][1];
-        const xj = poly[j][0], yj = poly[j][1];
-        const intersect = ((yi > lng) !== (yj > lng)) &&
-            (lat < (xj - xi) * (lng - yi) / (yj - yi) + xi);
-        if (intersect) inside = !inside;
-    }
-    return inside;
+    const poly = bacolodPolygon || window.BOOKING_CONFIG?.bacolodPolygon;
+    return window.FixItServiceArea?.contains(lat, lng, poly) === true;
+}
+
+// Reuse the existing disclosure for cards, map selections and the preselected banner.
+function renderDssBreakdown(worker) {
+    const sb = worker.score_breakdown || {}, points = sb.points || {}, weights = sb.weights || {};
+    const number = (value, digits = 1) => typeof value === 'number' && Number.isFinite(value) ? value.toFixed(digits) : 'Unavailable';
+    const explanation = value => escapeWorkerMapText(typeof value === 'string' && value ? value : 'Explanation unavailable. Refresh the search to check current data.');
+    const rows = [['Rating', 'rating', sb.rating_explanation], ['Distance', 'proximity', sb.distance_explanation], ['Availability', 'availability', sb.availability_explanation]];
+    return `<section class="dss-rank-popover" id="dssPopover_${Number(worker.id)}" hidden style="display:none" role="region" tabindex="-1" aria-labelledby="dssTitle_${Number(worker.id)}">
+      <div class="dss-detail-heading"><strong id="dssTitle_${Number(worker.id)}">Ranking score: ${number(sb.match_pct, 0)} / 100</strong>
+      <button type="button" class="btn btn-ghost btn-sm" aria-label="Close ranking explanation" onclick="closeAllRankPopovers(event, true)">×</button></div>
+      ${rows.map(([label,key,text])=>`<div class="dss-factor"><div class="dss-factor-values"><strong>${label}</strong><span>+${number(points[key])} points (${number(weights[key],0)}%)</span></div><p>${explanation(text)}</p></div>`).join('')}
+      <p class="dss-score-note">${explanation(sb.score_explanation)}</p>
+    </section>`;
 }
 
 // ── View Mode Toggles ────────────────────────────────────────────
@@ -239,6 +241,8 @@ function prefersReducedMotion() {
 }
 
 function clearPreselectedWorker() {
+    if (window.BOOKING_CONFIG) window.BOOKING_CONFIG.preselectedWorker = null;
+    clearSlotSelection();
     selectedWorker = null;
     const postWorker = document.getElementById('postWorkerId');
     if (postWorker) postWorker.value = '';
@@ -312,6 +316,7 @@ function selectWorker(workerObj) {
         return;
     }
 
+    if (Number(selectedWorker?.id) !== Number(workerObj.id)) clearSlotSelection();
     selectedWorker = workerObj;
     const postWorker = document.getElementById('postWorkerId');
     if (postWorker) postWorker.value = workerObj.id;
@@ -948,6 +953,7 @@ function debounceReverseGeocode(lat, lng, baseUrl) {
 }
 
 function setCustomerLocation(lat, lng) {
+    if (!isWithinBacolodPolygon(lat, lng)) return;
     if (lat !== customerLat || lng !== customerLng) {
         const confirmation = document.querySelector('input[name="destination_confirmed"]');
         if (confirmation) confirmation.checked = false;
@@ -1022,7 +1028,7 @@ function setCustomerLocation(lat, lng) {
 function onCategoryFilterChange() {
     const nextServiceId = Number(document.getElementById('filterCategory')?.value) || 0;
     if (nextServiceId !== Number(selectedServiceId)) {
-        selectedWorker = null;
+        clearPreselectedWorker();
         const postWorker = document.getElementById('postWorkerId');
         if (postWorker) postWorker.value = '';
         document.querySelectorAll('.step1-worker-card, .worker-item-card').forEach(card => card.classList.remove('selected'));
@@ -1034,6 +1040,7 @@ function onCategoryFilterChange() {
 }
 
 function onScheduleFilterChange() {
+    clearSlotSelection();
     updateScheduledAtHiddenInput();
     fetchWorkersViaDSS();
 }
@@ -1079,7 +1086,12 @@ function onSortChange() {
     fetchWorkersViaDSS();
 }
 
+let discoverySequence = 0, discoveryController = null;
 function fetchWorkersViaDSS() {
+    const sequence = ++discoverySequence;
+    discoveryController?.abort();
+    const controller = discoveryController = new AbortController();
+    const timeout = setTimeout(()=>controller.abort(),12000);
     const cat = document.getElementById('filterCategory')?.value || '';
     const dateVal = document.getElementById('filterBookingDate')?.value || '';
     const slotVal = document.getElementById('filterBookingSlot')?.value || '';
@@ -1109,20 +1121,32 @@ function fetchWorkersViaDSS() {
     const lat = customerLat || BACOLOD_LAT;
     const lng = customerLng || BACOLOD_LNG;
     const baseUrl = window.BOOKING_CONFIG?.baseUrl || '';
-    let url = baseUrl + '/api/dss.php?lat=' + lat + '&lng=' + lng + (cat ? '&category=' + cat : '') + '&sort=' + encodeURIComponent(sortVal);
+    // Omit an absent location so the API can disclose its unchanged city-centre reference.
+    const hasServiceCoordinates = Number.isFinite(customerLat) && Number.isFinite(customerLng);
+    let url = baseUrl + '/api/dss.php?sort=' + encodeURIComponent(sortVal)
+        + (hasServiceCoordinates ? '&lat=' + lat + '&lng=' + lng : '')
+        + (cat ? '&category=' + cat : '');
     if (dateVal) url += '&date=' + encodeURIComponent(dateVal);
     if (slotVal) url += '&slot=' + encodeURIComponent(slotVal);
 
-    fetch(url)
-        .then(res => res.json())
+    url += '&duration_hours=' + encodeURIComponent(document.getElementById('estimatedDurationSelect')?.value || '2');
+    if (listContainer) listContainer.textContent = 'Checking eligible workers...';
+    if (countLabel) countLabel.textContent = 'Checking availability...';
+    workersData = [];
+    fetch(url, {signal:controller.signal})
+        .then(async res => { const data = await res.json(); if (!res.ok) throw new Error(data.error || 'Unable to load workers.'); return data; })
         .then(data => {
+            if (sequence !== discoverySequence) return;
             if (btn) {
                 btn.innerHTML = `${searchIcon} Search Bacolod Workers`;
                 btn.disabled = false;
             }
 
+            if (data.error) throw new Error(data.error);
+
             const workers = Array.isArray(data) ? data : (data.workers || []);
             workersData = workers;
+            if (selectedWorker && !workers.some(w=>Number(w.id)===Number(selectedWorker.id))) clearPreselectedWorker();
             if (countLabel) {
                 countLabel.textContent = `${workers.length} eligible worker${workers.length === 1 ? '' : 's'}`;
             }
@@ -1169,7 +1193,7 @@ function fetchWorkersViaDSS() {
                 const ratingDisplay = getWorkerRatingDisplay(w);
                 const currentSel = getSelectedWorker();
                 const isSelected = currentSel && Number(currentSel.id) === Number(w.id);
-                const isTopMatch = idx === 0;
+                const isTopMatch = idx === 0 && sortVal === 'recommended';
 
                 const avatarImg = w.avatar
                     ? `<img src="${w.avatar}" alt="${w.name}" style="width:38px;height:38px;border-radius:50%;object-fit:cover;">`
@@ -1229,7 +1253,7 @@ function fetchWorkersViaDSS() {
                         : 'Bacolod City';
 
                     const statusBadgeText = w.can_book_immediate
-                        ? 'Available Now · Instant Booking'
+                        ? 'Online · Check appointment schedule'
                         : (w.accepts_advance_booking ? 'Advance Booking Available' : (w.status_label || 'Offline · Check Schedule'));
 
                     const statusBadgeClass = w.can_book_immediate ? 'badge-available' : (w.accepts_advance_booking ? 'badge-advance' : 'badge-offline');
@@ -1244,6 +1268,7 @@ function fetchWorkersViaDSS() {
 
                     const ctaLabel = w.can_book_immediate ? 'Book Now →' : (w.accepts_advance_booking ? 'Choose Date →' : 'View Schedule →');
 
+                    const popupScore = w.score_breakdown?.match_pct;
                     const popupHtml = `
                         <div class="fixit-rich-popup-card">
                             <div class="popup-card-header">
@@ -1278,6 +1303,8 @@ function fetchWorkersViaDSS() {
                                 </div>
                             </div>
 
+                            <p class="dss-map-score">Ranking score: ${Number.isFinite(popupScore) ? popupScore : 'Unavailable'} / 100 · Approximate straight-line distance</p>
+                            <button type="button" class="btn btn-ghost btn-sm" data-dss-worker-id="${Number(w.id)}" aria-controls="dssPopover_${Number(w.id)}" aria-expanded="false" onclick="toggleRankPopover(event, ${Number(w.id)})">Why this ranking?</button>
                             <div class="popup-card-actions">
                                 <a href="${baseUrl}/customer/worker_profile.php?id=${w.id}${filterCatVal ? '&category=' + encodeURIComponent(filterCatVal) : ''}" target="_blank" class="popup-btn-profile">
                                     Profile
@@ -1359,7 +1386,7 @@ function fetchWorkersViaDSS() {
                 });
 
                 item.onclick = (e) => {
-                    if (e.target.closest('button') || e.target.closest('a')) return;
+                    if (e.target.closest('button, a, .dss-rank-popover')) return;
                     if (marker && map) {
                         map.setView(marker.getLatLng(), 15, { animate: true });
                         marker.openPopup();
@@ -1385,36 +1412,9 @@ function fetchWorkersViaDSS() {
                 const sb = w.score_breakdown || {};
                 const pts = sb.points || {};
                 const weights = sb.weights || {};
-                const matchPct = sb.match_pct || Math.round((w.score || 0) * 100);
+                const matchPct = sb.match_pct;
 
-                const dssRankPopoverHtml = `
-                    <div class="dss-rank-popover" id="dssPopover_${w.id}" style="display:none;position:absolute;z-index:99;left:10px;right:10px;top:40px;background:var(--bg-card);border:1px solid var(--border);box-shadow:var(--shadow-lg);border-radius:var(--radius-md);padding:1rem;font-size:0.8rem;line-height:1.4;" onclick="event.stopPropagation()">
-                        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0.6rem;padding-bottom:0.4rem;border-bottom:1px solid var(--border);">
-                            <strong style="color:var(--text-primary);font-size:0.88rem;display:flex;align-items:center;gap:5px;">
-                                <svg width="14" height="14" fill="#EA580C" viewBox="0 0 24 24"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg> DSS Match Breakdown: ${matchPct}%
-                            </strong>
-                            <button type="button" onclick="closeAllRankPopovers(event)" style="background:none;border:none;color:var(--text-muted);cursor:pointer;font-size:1.1rem;line-height:1;">&times;</button>
-                        </div>
-                        <div style="display:flex;flex-direction:column;gap:6px;color:var(--text-primary);">
-                            <div style="display:flex;justify-content:space-between;align-items:center;">
-                                <span style="display:inline-flex;align-items:center;gap:4px;"><svg width="12" height="12" fill="#F59E0B" viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg> Quality (${sb.bayesian_rating || w.avg_rating} Bayesian / 5):</span>
-                                <strong style="color:var(--color-primary);">+${pts.rating || 0} pts <span style="font-weight:normal;color:var(--text-muted);">(${weights.rating || 40}%)</span></strong>
-                            </div>
-                            <div style="display:flex;justify-content:space-between;align-items:center;">
-                                <span style="display:inline-flex;align-items:center;gap:4px;"><svg width="12" height="12" fill="currentColor" viewBox="0 0 24 24"><path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5a2.5 2.5 0 0 1 0-5 2.5 2.5 0 0 1 0 5z"/></svg> Distance (${sb.distance_km || w.distance_km || 0} km):</span>
-                                <strong style="color:var(--color-primary);">+${pts.proximity || 0} pts <span style="font-weight:normal;color:var(--text-muted);">(${weights.proximity || 40}%)</span></strong>
-                            </div>
-                            <div style="display:flex;justify-content:space-between;align-items:center;">
-                                <span style="display:inline-flex;align-items:center;gap:4px;"><svg width="12" height="12" fill="#EA580C" viewBox="0 0 24 24"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg> Availability:</span>
-                                <strong style="color:var(--color-primary);">+${pts.availability || 0} pts <span style="font-weight:normal;color:var(--text-muted);">(${weights.availability || 20}%)</span></strong>
-                            </div>
-                            <div style="display:flex;justify-content:space-between;align-items:center;padding-top:4px;border-top:1px dashed var(--border);margin-top:2px;font-weight:700;">
-                                <span>Total Match Score:</span>
-                                <span style="color:#10B981;">${matchPct}% Match</span>
-                            </div>
-                        </div>
-                    </div>
-                `;
+                const dssRankPopoverHtml = renderDssBreakdown(w);
 
                 // Curate non-repetitive highlights
                 const curatedChips = [];
@@ -1424,7 +1424,7 @@ function fetchWorkersViaDSS() {
                 if (w.certifications && w.certifications.length > 0) {
                     curatedChips.push(`<span class="worker-curated-chip highlight"><svg width="11" height="11" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M6.267 3.455a3.066 3.066 0 001.745-.723 3.066 3.066 0 013.976 0 3.066 3.066 0 001.745.723 3.066 3.066 0 012.812 2.812c.051.643.304 1.254.723 1.745a3.066 3.066 0 010 3.976 3.066 3.066 0 00-.723 1.745 3.066 3.066 0 01-2.812 2.812 3.066 3.066 0 00-1.745.723 3.066 3.066 0 01-3.976 0 3.066 3.066 0 00-1.745-.723 3.066 3.066 0 01-2.812-2.812 3.066 3.066 0 00-.723-1.745 3.066 3.066 0 010-3.976 3.066 3.066 0 00.723-1.745 3.066 3.066 0 012.812-2.812zm7.44 5.252a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/></svg> Certified</span>`);
                 } else if (Number(w.avg_rating || 0) >= 4.8 && Number(w.review_count || 0) >= 5) {
-                    curatedChips.push(`<span class="worker-curated-chip highlight">⭐ Top Rated</span>`);
+                    curatedChips.push(`<span class="worker-curated-chip highlight">Customer rating: ${Number(w.avg_rating).toFixed(1)} / 5</span>`);
                 } else if (w.total_jobs && Number(w.total_jobs) >= 10) {
                     curatedChips.push(`<span class="worker-curated-chip highlight">⚡ Experienced</span>`);
                 }
@@ -1433,7 +1433,7 @@ function fetchWorkersViaDSS() {
 
                 // 2-Column Worker Card: Main Details (Left) + Financial/CTA (Right)
                 item.innerHTML = `
-                    ${isTopMatch ? `<div class="worker-card-ribbon"><svg width="10" height="10" fill="currentColor" viewBox="0 0 20 20"><path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"/></svg> Top Match</div>` : ''}
+                    ${isTopMatch ? `<div class="worker-card-ribbon"><svg width="10" height="10" fill="currentColor" viewBox="0 0 20 20"><path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"/></svg> First by ranking score</div>` : ''}
                     ${dssRankPopoverHtml}
 
                     <div class="worker-card-main-col">
@@ -1483,14 +1483,14 @@ function fetchWorkersViaDSS() {
                         </div>
 
                         <div style="display:flex;flex-direction:column;align-items:flex-end;gap:5px;width:100%;">
-                            <button type="button" class="dss-match-badge-btn" onclick="toggleRankPopover(event, '${w.id}')" title="Click to view score breakdown">
+                            <button type="button" class="dss-match-badge-btn" onclick="toggleRankPopover(event, '${w.id}')" title="View ranking explanation" aria-label="Ranking explanation for ${escapeWorkerMapText(w.name)}" data-dss-worker-id="${Number(w.id)}" aria-controls="dssPopover_${Number(w.id)}" aria-expanded="false">
                                 <svg width="11" height="11" fill="currentColor" viewBox="0 0 24 24"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
-                                <span>${matchPct}% Match</span>
+                                <span>${Number.isFinite(sb.match_pct) ? sb.match_pct : 'Unavailable'} / 100</span>
                                 <span class="dss-why-text">(Why?)</span>
                             </button>
                             <span class="distance-pill" title="Straight-line distance from Bacolod location">
                                 <svg width="10" height="10" fill="currentColor" viewBox="0 0 24 24"><path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5a2.5 2.5 0 0 1 0-5 2.5 2.5 0 0 1 0 5z"/></svg>
-                                ${w.distance_km ? Number(w.distance_km).toFixed(1) + ' km' : 'Bacolod City'}
+                                ${Number.isFinite(w.distance_km) ? w.distance_km.toFixed(1) + ' km straight-line' : 'Distance unavailable'}
                             </span>
                         </div>
 
@@ -1517,21 +1517,14 @@ function fetchWorkersViaDSS() {
                 listContainer.appendChild(item);
             });
 
-            // Delegate map popup button clicks
-            document.addEventListener('click', function (e) {
-                const mapBtn = e.target.closest('.btn-worker-map-select');
-                if (mapBtn) {
-                    const wId = Number(mapBtn.dataset.workerId);
-                    const found = workersData.find(x => Number(x.id) === wId);
-                    if (found) selectWorker(found);
-                }
-            });
-
             if (map && bounds.length > 0) {
                 map.fitBounds(bounds, { padding: [40, 40], maxZoom: 14 });
             }
         })
         .catch(err => {
+            if (sequence !== discoverySequence) return;
+            if (listContainer) listContainer.textContent = 'Unable to load eligible workers. Please retry.';
+            if (countLabel) countLabel.textContent = 'Availability unavailable';
             console.error('Error fetching workers:', err);
             if (btn) {
                 btn.innerHTML = `${searchIcon} Search Bacolod Workers`;
@@ -1540,7 +1533,7 @@ function fetchWorkersViaDSS() {
             if (overlayText) {
                 overlayText.textContent = 'Error loading workers. Please retry.';
             }
-        });
+        }).finally(()=>clearTimeout(timeout));
 }
 
 // ── Schedule Picker ──────────────────────────────────────────────
@@ -1635,6 +1628,7 @@ let slotAbortController = null;
 let slotValidationPending = false;
 
 function bookingDurationChanged() {
+    fetchWorkersViaDSS();
     updateCostBreakdown();
     const worker = getSelectedWorker();
     if (worker && selectedDateStr) {
@@ -1691,7 +1685,7 @@ function fetchWorkerSlots(workerId, dateStr, baseUrl) {
     `;
     if (countLabel) countLabel.textContent = '';
 
-    fetch(baseUrl + '/api/worker_slots.php?worker_id=' + workerId + '&date=' + dateStr + '&duration_hours=' + encodeURIComponent(requestedDuration), {
+    fetch(baseUrl + '/api/worker_slots.php?worker_id=' + workerId + '&date=' + dateStr + '&duration_hours=' + encodeURIComponent(requestedDuration) + '&category=' + encodeURIComponent(getSelectedService()?.id || ''), {
         signal: slotAbortController.signal
     })
         .then(res => res.json())
@@ -1842,24 +1836,26 @@ function selectSlot(slot, btnEl) {
 }
 
 // ── DSS Rank Breakdown Popovers ──────────────────────────────────
-window.toggleRankPopover = function (e, id) {
+let lastDssTrigger = null;
+window.closeAllRankPopovers = function(e, restoreFocus = false) {
     if (e) e.stopPropagation();
-    const target = document.getElementById('dssPopover_' + id);
-    const isOpen = target && target.style.display === 'block';
-    document.querySelectorAll('.dss-rank-popover').forEach(p => p.style.display = 'none');
-    if (target && !isOpen) {
-        target.style.display = 'block';
-    }
+    document.querySelectorAll('.dss-rank-popover').forEach(p=>{p.hidden=true;p.style.display='none';});
+    document.querySelectorAll('[data-dss-worker-id]').forEach(b=>b.setAttribute('aria-expanded','false'));
+    if (restoreFocus && lastDssTrigger?.isConnected) lastDssTrigger.focus();
 };
-
-window.closeAllRankPopovers = function (e) {
+window.toggleRankPopover = function(e, id) {
     if (e) e.stopPropagation();
-    document.querySelectorAll('.dss-rank-popover').forEach(p => p.style.display = 'none');
+    const target=document.getElementById('dssPopover_'+Number(id));
+    if(!target){bookingToast.info('Ranking details unavailable','Refresh the current search or choose a valid schedule to view this worker’s ranking.');return;}
+    const wasOpen=!target.hidden;
+    closeAllRankPopovers();
+    if(wasOpen)return;
+    lastDssTrigger=e?.currentTarget || document.querySelector('.dss-match-badge-btn[data-dss-worker-id="'+Number(id)+'"]');
+    document.querySelectorAll('[data-dss-worker-id="'+Number(id)+'"]').forEach(b=>b.setAttribute('aria-expanded','true'));
+    target.hidden=false;target.style.display='block';target.scrollIntoView({block:'nearest'});target.focus({preventScroll:true});
 };
-
-document.addEventListener('click', () => {
-    document.querySelectorAll('.dss-rank-popover').forEach(p => p.style.display = 'none');
-});
+document.addEventListener('click', e=>{if(!e.target.closest('.dss-rank-popover'))closeAllRankPopovers();});
+document.addEventListener('keydown', e=>{if(e.key==='Escape'&&document.querySelector('.dss-rank-popover:not([hidden])')){e.preventDefault();closeAllRankPopovers(e,true);}});
 
 // ── Duplicate Submission & Repeated Click Defense ─────────────────
 function initBookingFormSubmission() {
@@ -1937,6 +1933,12 @@ function initBookingFormSubmission() {
 
 // ── Page Initialization ──────────────────────────────────────────
 function initBooking() {
+    document.addEventListener('click', e => {
+        const button = e.target.closest('.btn-worker-map-select');
+        if (!button) return;
+        const worker = workersData.find(w=>Number(w.id)===Number(button.dataset.workerId));
+        if (worker) selectWorker(worker);
+    });
     const cfg = window.BOOKING_CONFIG || {};
     if (cfg.preselectedWorker) {
         selectedWorker = cfg.preselectedWorker;
@@ -1946,8 +1948,9 @@ function initBooking() {
         const catSelect = document.getElementById('filterCategory');
         if (catSelect) catSelect.value = selectedServiceId;
     }
-    if (cfg.customerLat) customerLat = Number(cfg.customerLat);
-    if (cfg.customerLng) customerLng = Number(cfg.customerLng);
+    if (isWithinBacolodPolygon(Number(cfg.customerLat), Number(cfg.customerLng))) {
+        customerLat = Number(cfg.customerLat); customerLng = Number(cfg.customerLng);
+    }
 
     // Initialize Map
     initBookingMap();

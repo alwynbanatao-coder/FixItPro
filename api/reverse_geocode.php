@@ -31,8 +31,8 @@ if ($lat === false || $lng === false || $lat === null || $lng === null) {
     exit;
 }
 
-// Bacolod bounding box sanity check (approx 10.5 to 10.85 lat, 122.8 to 123.15 lng)
-if ($lat < 10.5 || $lat > 10.85 || $lng < 122.8 || $lng > 123.15) {
+// Same administrative boundary used for booking and discovery.
+if (!isWithinBacolodBoundary($lat, $lng)) {
     echo json_encode(['success' => false, 'address' => null, 'message' => 'Coordinates outside service area']);
     exit;
 }

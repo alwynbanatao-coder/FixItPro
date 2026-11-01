@@ -248,6 +248,30 @@
     padding-right: 4px;
 }
 
+/* Keep score details readable when a long result list scrolls. */
+.worker-scroll-list > .step1-worker-card {
+    flex-shrink: 0;
+}
+
+.step1-worker-card .dss-rank-popover {
+    position: static !important;
+    grid-column: 1 / -1;
+    margin: .5rem;
+    padding: 1rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    font-size: .8rem;
+    overflow-wrap: anywhere;
+}
+
+.dss-rank-popover[hidden] { display: none !important; }
+.dss-detail-heading, .dss-factor-values { display:flex; justify-content:space-between; align-items:center; gap:.5rem; flex-wrap:wrap; }
+.dss-factor { border-top:1px solid var(--border); padding-top:.6rem; margin-top:.6rem; }
+.dss-factor p, .dss-score-note, .dss-map-score { font-size:.75rem; line-height:1.5; margin:.5rem 0; color:var(--text-secondary); }
+.dss-rank-popover:focus, [data-dss-worker-id]:focus-visible { outline:2px solid var(--color-primary); outline-offset:2px; }
+
 .worker-scroll-list::-webkit-scrollbar {
     width: 5px;
 }

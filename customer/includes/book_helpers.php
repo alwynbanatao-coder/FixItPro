@@ -114,21 +114,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         $barangay    = trim($_POST['barangay'] ?? '');
         $zone        = trim($_POST['zone'] ?? '');
         $house       = trim($_POST['address'] ?? '');
-        $lat         = !empty($_POST['lat']) ? (float)$_POST['lat'] : null;
-        $lng         = !empty($_POST['lng']) ? (float)$_POST['lng'] : null;
-        // Confirmation is meaningful only for supplied map coordinates, never the fallback below.
-        $destinationConfirmed = ($_POST['destination_confirmed'] ?? '') === '1'
-            && is_numeric($_POST['lat'] ?? null) && is_numeric($_POST['lng'] ?? null)
-            && ArrivalPolicy::coordinates($lat, $lng);
-
-        // Fallback geocoding: If pin wasn't placed, use predefined Bacolod Barangay coordinates
-        if (($lat === null || $lng === null) && !empty($barangay) && function_exists('getBacolodBarangayCoordinates')) {
-            $brgyCoords = getBacolodBarangayCoordinates();
-            if (isset($brgyCoords[$barangay])) {
-                $lat = (float)$brgyCoords[$barangay][0];
-                $lng = (float)$brgyCoords[$barangay][1];
-            }
-        }
+        $rawLat = $_POST['lat'] ?? null;
+        $rawLng = $_POST['lng'] ?? null;
+        $addressOnly = ($rawLat === null || $rawLat === '') && ($rawLng === null || $rawLng === '');
+        $coordinateError = !$addressOnly && !serviceCoordinatesValid($rawLat, $rawLng);
+        $lat = $addressOnly || $coordinateError ? null : (float)$rawLat;
+        $lng = $addressOnly || $coordinateError ? null : (float)$rawLng;
+        // Address-only locations stay uncertain; never invent an exact destination.
+        $destinationConfirmed = !$addressOnly && !$coordinateError && ($_POST['destination_confirmed'] ?? '') === '1';
         $photoFile   = $_FILES['job_photo'] ?? null;
         $isAdvance   = !empty($_POST['is_advance_booking']) ? true : false;
 
@@ -140,7 +133,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
             'Bacolod City'
         ], fn($value) => $value !== '')));
 
-        if (!in_array($barangay, $bacolod_barangays, true)) {
+        if ($coordinateError) {
+          $error = 'Provide valid latitude and longitude together, or leave both blank for an address-only booking.';
+        } elseif (!in_array($barangay, $bacolod_barangays, true)) {
           $error = 'Choose a valid Bacolod City barangay for the service address.';
         } elseif (!$workerId || !$catId || !$scheduled || !$combinedAddress || mb_strlen($description) < 5) {
           $error = 'Please provide a detailed description of the work, service address, schedule slot, worker, and service.';
@@ -201,7 +196,7 @@ if ($preWorkerId > 0) {
          SELECT u.id, wp.id AS worker_profile_id, u.name, u.avatar, u.is_verified, u.email_verified_at, wp.hourly_rate, wp.minimum_billable_hours, wp.avg_rating, wp.total_jobs, wp.bio, wp.experience_years, wp.is_available, wp.accepts_advance_booking, wp.service_lat, wp.service_lng,
            EXISTS(SELECT 1 FROM bookings b WHERE b.worker_id=u.id AND b.status IN ('arrived','in_progress')) AS is_busy,
                (SELECT COUNT(*) FROM reviews WHERE worker_id=u.id AND is_hidden=0) AS review_count,
-               (SELECT GROUP_CONCAT(c.name SEPARATOR ', ') FROM worker_services ws JOIN categories c ON c.id=ws.category_id WHERE ws.worker_id=wp.id) AS services_names,
+               (SELECT GROUP_CONCAT(c.name SEPARATOR ', ') FROM worker_services ws JOIN categories c ON c.id=ws.category_id WHERE ws.worker_id=wp.id AND c.is_active=1) AS services_names,
                (SELECT GROUP_CONCAT(c.id) FROM worker_services ws JOIN categories c ON c.id=ws.category_id WHERE ws.worker_id=wp.id) AS services_ids,
                (SELECT MIN(c.id) FROM worker_services ws JOIN categories c ON c.id=ws.category_id WHERE ws.worker_id=wp.id) AS default_cat_id
         FROM users u
@@ -210,6 +205,9 @@ if ($preWorkerId > 0) {
     ");
     $pwStmt->execute([$preWorkerId]);
     $preselectedWorker = $pwStmt->fetch();
+    if ($preselectedWorker && empty($preselectedWorker['services_ids'])) {
+      $preselectedWorker = null;
+    }
     if ($preselectedWorker && !AppointmentValidator::isBookableByAvailability(
         (bool)$preselectedWorker['is_available'],
         $preselectedWorker['accepts_advance_booking'] !== null
@@ -221,10 +219,10 @@ if ($preWorkerId > 0) {
     if ($preselectedWorker) {
       $workerIsOnline = (bool)$preselectedWorker['is_available'];
       $workerIsBusy = (bool)$preselectedWorker['is_busy'];
-      $workerAcceptsAdvance = (bool)($preselectedWorker['accepts_advance_booking'] ?? 0);
+      $workerAcceptsAdvance = (bool)($preselectedWorker['accepts_advance_booking'] ?? 1);
       $preselectedWorker['status_label'] = $workerIsBusy
         ? 'Busy — Book for Another Date'
-        : ($workerIsOnline ? 'Online — Available' : ($workerAcceptsAdvance ? 'Offline — Advance Booking' : 'Unavailable — Not Accepting Bookings'));
+        : ($workerIsOnline ? 'Online — Choose an Appointment' : ($workerAcceptsAdvance ? 'Offline — Advance Booking' : 'Unavailable — Not Accepting Bookings'));
       $hasSavedLocation = $preselectedWorker['service_lat'] !== null && $preselectedWorker['service_lng'] !== null
         && isWithinBacolodBoundary((float)$preselectedWorker['service_lat'], (float)$preselectedWorker['service_lng']);
       $preselectedWorker['lat'] = $hasSavedLocation ? (float)$preselectedWorker['service_lat'] : null;

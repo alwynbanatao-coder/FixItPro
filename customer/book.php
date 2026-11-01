@@ -203,6 +203,7 @@ include __DIR__ . '/../includes/header.php';
     <!-- Pre-selected Worker Highlight Banner (if navigated from profile or landing) -->
     <?php if ($preselectedWorker): ?>
     <div class="card mb-3" id="preselectedWorkerBanner" style="border:2px solid var(--color-primary);background:var(--color-primary-subtle);">
+      <button type="button" class="btn btn-ghost btn-sm" data-dss-worker-id="<?= (int)$preselectedWorker['id'] ?>" aria-controls="dssPopover_<?= (int)$preselectedWorker['id'] ?>" aria-expanded="false" onclick="toggleRankPopover(event, <?= (int)$preselectedWorker['id'] ?>)">Why this ranking? Current search details</button>
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:1rem;">
         <div style="display:flex;align-items:center;gap:1rem;">
           <?php if (!empty($preselectedWorker['avatar_url'])): ?>
@@ -224,7 +225,7 @@ include __DIR__ . '/../includes/header.php';
             <div style="font-size:0.85rem;color:var(--text-muted);margin-top:2px;">
               <?= $preselectedWorker['location_type'] === 'saved' ? 'Saved service-area location · ' : 'Service location not set · ' ?>
               <?= !empty($preselectedWorker['services_names']) ? e($preselectedWorker['services_names']) . ' · ' : '' ?>
-              <span style="color:#F59E0B;display:inline-flex;align-items:center;gap:2px;"><?= svgIcon('star', 12) ?> <?= number_format($preselectedWorker['avg_rating'], 1) ?></span> (<?= (int)($preselectedWorker['review_count'] ?? 0) ?> reviews) · ₱<?= number_format($preselectedWorker['hourly_rate'], 0) ?>/hr · <?= (int)$preselectedWorker['total_jobs'] ?> jobs completed
+              <span style="color:#F59E0B;display:inline-flex;align-items:center;gap:2px;"><?= svgIcon('star', 12) ?> <?= (int)($preselectedWorker['review_count'] ?? 0) > 0 ? number_format($preselectedWorker['avg_rating'], 1) : 'No customer reviews yet' ?></span> (<?= (int)($preselectedWorker['review_count'] ?? 0) ?> reviews) · ₱<?= number_format($preselectedWorker['hourly_rate'], 0) ?>/hr · <?= (int)$preselectedWorker['total_jobs'] ?> jobs completed
             </div>
           </div>
         </div>
@@ -307,7 +308,7 @@ include __DIR__ . '/../includes/header.php';
 
         <!-- Map Legend Overlay -->
         <div class="map-legend-overlay" id="mapLegend">
-          <span class="legend-item"><span class="legend-dot online"></span> Online / Instant</span>
+          <span class="legend-item"><span class="legend-dot online"></span> Online · Check Schedule</span>
           <span class="legend-item"><span class="legend-dot advance"></span> Offline / Advance</span>
         </div>
       </div>
@@ -325,7 +326,7 @@ include __DIR__ . '/../includes/header.php';
             <?= svgIcon('sliders', 14) ?> Sort:
           </label>
           <select id="dssSortSelect" class="form-control" style="font-size:0.78rem;padding:3px 8px;height:auto;max-width:180px;" onchange="onSortChange()">
-            <option value="recommended" selected>DSS Best Match</option>
+            <option value="recommended" selected>Ranking Score</option>
             <option value="rating">Highest Rated</option>
             <option value="distance">Closest Distance</option>
             <option value="price_low">Lowest Hourly Rate</option>
@@ -467,7 +468,7 @@ include __DIR__ . '/../includes/header.php';
               </div>
             </div>
             <small style="color:var(--text-muted);font-size:0.75rem;margin-top:6px;display:block;">
-              Service is restricted to Bacolod City. Drop a pin on the map or enter your street and barangay.
+              Service is restricted to Bacolod City. Drop a pin or enter your street and barangay. Address-only bookings have no confirmed GPS destination and require manual arrival verification.
             </small>
             <label style="display:block;margin:1rem 0;color:var(--text-secondary)">
               <input type="checkbox" name="destination_confirmed" value="1">
@@ -662,20 +663,7 @@ include __DIR__ . '/../includes/header.php';
       categories: <?= json_encode($categories) ?>,
       preselectedWorker: <?= json_encode($preselectedWorker) ?>,
       preselectedCategory: <?= (int)$preCatId ?>,
-      bacolodPolygon: [
-          [10.732, 122.950],
-          [10.730, 122.990],
-          [10.718, 123.030],
-          [10.690, 123.075],
-          [10.640, 123.080],
-          [10.605, 123.050],
-          [10.580, 123.010],
-          [10.560, 122.940],
-          [10.575, 122.905],
-          [10.625, 122.922],
-          [10.680, 122.938],
-          [10.732, 122.950]
-      ],
+      bacolodPolygon: <?= json_encode(getBacolodBoundaryPolygon()) ?>,
       customerLat: <?= !empty($user['lat']) ? (float)$user['lat'] : 'null' ?>,
       customerLng: <?= !empty($user['lng']) ? (float)$user['lng'] : 'null' ?>,
       svgIcons: {
@@ -691,6 +679,7 @@ include __DIR__ . '/../includes/header.php';
       }
   };
   </script>
+  <script src="<?= BASE_URL ?>/assets/js/service_area.js"></script>
   <script src="<?= BASE_URL ?>/assets/js/booking.js?v=<?= filemtime(__DIR__ . '/../assets/js/booking.js') ?>"></script>
 <?php endif; ?>
 

@@ -1,7 +1,7 @@
 <?php
 require_once __DIR__.'/test_guard.php';
 require_once __DIR__.'/../includes/auth.php';
-if(!in_array(DB_NAME,['fixitpro_auth41_test','fixitpro_profile42_test','fixitpro_phase4_integration_test'],true)||getDB()->query('SELECT DATABASE()')->fetchColumn()!==DB_NAME)throw new RuntimeException('Auth test database required.');
+if(!in_array(DB_NAME,['fixitpro_auth41_test','fixitpro_profile42_test','fixitpro_phase4_integration_test','fixitpro_discovery52_test','fixitpro_eligibility53_test','fixitpro_scoring54_test','fixitpro_explanation55_test','fixitpro_phase5_final_run_test'],true)||getDB()->query('SELECT DATABASE()')->fetchColumn()!==DB_NAME)throw new RuntimeException('Auth test database required.');
 final class Auth41HttpServer {
     public int $port; private $process;
     public function __construct(){

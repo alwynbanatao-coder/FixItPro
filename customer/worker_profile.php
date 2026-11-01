@@ -13,7 +13,7 @@ $stmt = $pdo->prepare("
           COALESCE((SELECT ROUND(AVG(r.rating), 2) FROM reviews r WHERE r.worker_id=u.id AND r.is_hidden=0), wp.avg_rating, 0.00) AS avg_rating
     FROM users u
     JOIN worker_profiles wp ON u.id = wp.user_id
-    WHERE u.id = ? AND u.role = 'worker'
+    WHERE u.id = ? AND u.role = 'worker' AND u.is_active=1 AND u.is_verified=1 AND u.email_verified_at IS NOT NULL
 ");
 $stmt->execute([$workerId]);
 $worker = $stmt->fetch();
@@ -27,11 +27,11 @@ $busyStmt = $pdo->prepare("SELECT 1 FROM bookings WHERE worker_id=? AND status I
 $busyStmt->execute([$worker['user_id']]);
 $isBusy = (bool)$busyStmt->fetchColumn();
 $isOnline = (bool)$worker['is_available'];
-$acceptsAdvance = (bool)($worker['accepts_advance_booking'] ?? 0);
+$acceptsAdvance = (bool)($worker['accepts_advance_booking'] ?? 1);
 $savedCoordinatesValid = $worker['service_lat'] !== null && $worker['service_lng'] !== null
   && isWithinBacolodBoundary((float)$worker['service_lat'], (float)$worker['service_lng']);
 $locationLabel = $savedCoordinatesValid ? 'Saved service-area location' : 'Service location not set';
-$availabilityLabel = $isBusy ? 'Busy — Book for Another Date' : ($isOnline ? 'Online — Available' : ($acceptsAdvance ? 'Offline — Advance Booking' : 'Unavailable — Not Accepting Bookings'));
+$availabilityLabel = $isBusy ? 'Busy — Book for Another Date' : ($isOnline ? 'Online — Choose an Appointment' : ($acceptsAdvance ? 'Offline — Advance Booking' : 'Unavailable — Not Accepting Bookings'));
 $canRequestBooking = $isOnline || $acceptsAdvance;
 
 // Fetch approved worker certifications
@@ -49,10 +49,11 @@ $svcStmt = $pdo->prepare("
     SELECT c.id, c.name, c.icon
     FROM worker_services ws
     JOIN categories c ON ws.category_id = c.id
-    WHERE ws.worker_id = ?
+    WHERE ws.worker_id = ? AND c.is_active=1
 ");
 $svcStmt->execute([$worker['id']]);
 $services = $svcStmt->fetchAll();
+$canRequestBooking = $canRequestBooking && count($services) > 0;
 $selectedServiceId = (int)($_GET['category'] ?? 0);
 $offeredServiceIds = array_map(static fn($service) => (int)$service['id'], $services);
 if (!in_array($selectedServiceId, $offeredServiceIds, true)) {

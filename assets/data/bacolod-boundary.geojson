@@ -1,24 +1,19 @@
 {
     "type": "FeatureCollection",
     "metadata": {
-        "name": "Bacolod City Administrative Boundary",
-        "osm_relation_id": 11349321,
-        "admin_level": 8,
-        "source": "OpenStreetMap (OSM)",
+        "name": "Bacolod administrative boundary (OpenStreetMap)",
         "source_url": "https://www.openstreetmap.org/relation/11349321",
-        "licence": "Data \u00a9 OpenStreetMap contributors, Open Database License (ODbL) 1.0 (http://osm.org/copyright)",
-        "attribution": "\u00a9 OpenStreetMap contributors",
-        "center": {
-            "lat": 10.6765,
-            "lng": 122.9509
-        },
-        "boundingbox": {
-            "min_lat": 10.5849398,
-            "max_lat": 10.7305943,
-            "min_lng": 122.8141866,
-            "max_lng": 123.1394029
-        },
-        "total_vertices": 547
+        "download_url": "https://www.openstreetmap.org/api/0.6/relation/11349321/full.json",
+        "source_sha256": "cd8e952b70b931f317834eb54ffd8cd3905bf6a299d08293cb5cc53d7d92a627",
+        "retrieved_at": "2026-11-01T05:41:50.340Z",
+        "relation_version": 18,
+        "relation_timestamp": "2025-08-26T16:01:40Z",
+        "admin_level": "6",
+        "licence": "ODbL 1.0",
+        "attribution": "© OpenStreetMap contributors",
+        "licence_url": "https://www.openstreetmap.org/copyright",
+        "total_vertices": 547,
+        "note": "Community-maintained administrative geometry; not a cadastral survey. Joined original outer ways without simplification."
     },
     "features": [
         {
@@ -32,8 +27,8 @@
                 "country": "Philippines",
                 "country_code": "PH",
                 "postal_code": "6100",
-                "admin_level": 8,
-                "service_area": "Bacolod City Official Operating Area"
+                "admin_level": 6,
+                "service_area": "Bacolod City mapped administrative boundary"
             },
             "geometry": {
                 "type": "Polygon",

@@ -255,8 +255,11 @@ class BookingService {
             throw new InvalidArgumentException('The service location must include both latitude and longitude.');
         }
 
+        if ($lat === null && $lng === null && !isDeclaredBacolodAddress($address)) {
+            throw new InvalidArgumentException('Provide a Bacolod City street and barangay, or a valid service-location pin.');
+        }
         // Verify Bacolod Boundary
-        if ($lat !== null && $lng !== null && function_exists('isWithinBacolodBoundary')) {
+        if ($lat !== null && $lng !== null) {
             if (!isWithinBacolodBoundary($lat, $lng)) {
                 throw new InvalidArgumentException("The requested booking location is outside the Bacolod City service boundary. FixItPro exclusively serves Bacolod City.");
             }

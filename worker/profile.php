@@ -228,9 +228,9 @@ include __DIR__ . '/../includes/header.php';
       </div>
 
       <div class="form-group">
-        <label for="service_radius_km">Service Radius (km)</label>
+        <label for="service_radius_km">Legacy Radius (km)</label>
         <input id="service_radius_km" type="number" name="service_radius_km" class="form-control" min="1" max="50" step="1" value="<?= (int)($wp['service_radius_km'] ?? 10) ?>" style="max-width: 180px;">
-        <small class="form-text">This controls how far customers can see your service location in matching results.</small>
+        <small class="form-text">Saved for compatibility only. Eligible workers serve all Bacolod City barangays; this value does not restrict discovery or bookings.</small>
       </div>
 
       <div class="form-group" id="location-section" style="background:var(--bg-secondary);padding:1.25rem;border-radius:var(--radius-md);border:1px solid var(--border);">
@@ -368,6 +368,7 @@ include __DIR__ . '/../includes/header.php';
 </div>
 <?php endif; ?>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="<?= BASE_URL ?>/assets/js/service_area.js"></script>
 <script>
 document.addEventListener('DOMContentLoaded', function() {
     const defaultLat = <?= !empty($wp['service_lat']) ? (float)$wp['service_lat'] : 10.6765 ?>;
@@ -388,9 +389,16 @@ document.addEventListener('DOMContentLoaded', function() {
         maxZoom: 18
     }).addTo(map);
 
+    const boundary = <?= json_encode(getBacolodBoundaryPolygon()) ?>;
+    L.polygon(boundary, {color:'#6366F1',weight:2,fillOpacity:0.04}).addTo(map).bindTooltip('Bacolod City administrative boundary · © OpenStreetMap contributors');
     let marker = null;
 
     function updatePin(lat, lng) {
+        if (!window.FixItServiceArea.contains(lat, lng, boundary)) {
+            statusText.textContent = 'Choose a base service location inside Bacolod City.';
+            if (marker && latInput.value && lngInput.value) marker.setLatLng([Number(latInput.value), Number(lngInput.value)]);
+            return;
+        }
         lat = parseFloat(lat.toFixed(6));
         lng = parseFloat(lng.toFixed(6));
         latInput.value = lat;

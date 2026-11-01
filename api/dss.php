@@ -20,53 +20,65 @@ ob_start();
 header('Content-Type: application/json');
 header('Access-Control-Allow-Origin: *');
 
-$rawLat = (float)($_GET['lat'] ?? 0);
-$rawLng = (float)($_GET['lng'] ?? 0);
+$rawLat = $_GET['lat'] ?? null;
+$rawLng = $_GET['lng'] ?? null;
 $isOutsideBacolod = false;
-
-// Server-side Bacolod City Boundary Validation
-if ($rawLat && $rawLng) {
-    if (!isWithinBacolodBoundary($rawLat, $rawLng)) {
-        $isOutsideBacolod = true;
-        // Snap calculation reference to Bacolod City center
-        $lat = BACOLOD_LAT;
-        $lng = BACOLOD_LNG;
-    } else {
-        $lat = $rawLat;
-        $lng = $rawLng;
+// Missing both coordinates is citywide browsing, not a confirmed service destination.
+$lat = BACOLOD_LAT;
+$lng = BACOLOD_LNG;
+if ($rawLat !== null || $rawLng !== null) {
+    $valid = serviceCoordinatesValid($rawLat, $rawLng);
+    $inside = $valid && isWithinBacolodBoundary($rawLat, $rawLng);
+    if (!$inside) {
+        http_response_code($valid ? 422 : 400);
+        echo json_encode(['success'=>false, 'workers'=>[], 'count'=>0,
+            'outside_service_area'=>$valid, 'error'=>$valid ? 'Choose a service location inside Bacolod City.' : 'Provide valid latitude and longitude together.']);
+        exit;
     }
-} else {
-    $lat = BACOLOD_LAT;
-    $lng = BACOLOD_LNG;
+    $lat = (float)$rawLat; $lng = (float)$rawLng;
 }
 
+header('Cache-Control: no-store');
+foreach (['sort','categories','category','date','slot','time_slot','duration_hours','available','is_available'] as $key) {
+    if (isset($_GET[$key]) && !is_string($_GET[$key])) { http_response_code(400); echo json_encode(['error'=>'Invalid search filters.','workers'=>[]]); exit; }
+}
+try { $requestedDuration = BookingPricing::estimatedDuration($_GET['duration_hours'] ?? 2); }
+catch (InvalidArgumentException $e) { http_response_code(400); echo json_encode(['error'=>$e->getMessage(),'workers'=>[]]); exit; }
 $sortMode = strtolower(trim($_GET['sort'] ?? 'recommended'));
 $allowedSorts = ['recommended', 'rating', 'distance', 'price_low', 'price_high'];
 if (!in_array($sortMode, $allowedSorts, true)) {
     $sortMode = 'recommended';
 }
 
-$pdo = getDB();
+$reqDate = trim($_GET['date'] ?? '');
+$reqSlot = trim($_GET['slot'] ?? ($_GET['time_slot'] ?? ''));
+if (($reqDate !== '' && (!preg_match('/^\d{4}-\d{2}-\d{2}$/D', $reqDate) || date('Y-m-d', strtotime($reqDate)) !== $reqDate))
+    || ($reqSlot !== '' && $reqSlot !== 'immediate' && !in_array($reqSlot, AppointmentValidator::STANDARD_SLOTS, true))
+    || ($reqSlot !== '' && $reqSlot !== 'immediate' && $reqDate === '')) {
+    http_response_code(400); echo json_encode(['error'=>'Choose a valid date and standard appointment time.','workers'=>[]]); exit;
+}
+
 
 // Build query — filter by categories if provided, otherwise return all eligible verified Bacolod workers
 $cats = $_GET['categories'] ?? ($_GET['category'] ?? '');
-$catIds = array_filter(array_map('intval', explode(',', (string)$cats)));
+if ($cats !== '' && !preg_match('/^\d+(,\d+)*$/D', $cats)) { http_response_code(400); echo json_encode(['error'=>'Invalid service filter.','workers'=>[]]); exit; }
+$catIds = array_values(array_unique(array_filter(array_map('intval', explode(',', $cats)))));
 
 $params = [];
 if (!empty($catIds)) {
     $placeholders = implode(',', array_fill(0, count($catIds), '?'));
     $joinWs = "JOIN worker_services ws ON ws.worker_id = wp.id AND ws.category_id IN ($placeholders)
                JOIN categories dss_category ON dss_category.id=ws.category_id AND dss_category.is_active=1";
-    $matchedSkillsSelect = "COUNT(DISTINCT dss_category.id) AS matched_skills_count";
+    $matchedSkillsSelect = "COUNT(DISTINCT dss_category.id) AS matched_skills_count, MIN(dss_category.id) AS matched_category_id";
     $params = $catIds;
 } else {
     $joinWs = "LEFT JOIN worker_services ws ON ws.worker_id = wp.id";
     $joinWs .= " LEFT JOIN categories dss_category ON dss_category.id=ws.category_id AND dss_category.is_active=1";
-    $matchedSkillsSelect = "COUNT(DISTINCT dss_category.id) AS matched_skills_count";
+    $matchedSkillsSelect = "COUNT(DISTINCT dss_category.id) AS matched_skills_count, MIN(dss_category.id) AS matched_category_id";
 }
 
 // ── Visibility filter ─────────────────────────────────────────
-// Workers are visible when they have ANY valid location (live GPS OR saved service location).
+// Only a valid saved public service-area pin is used; home/live GPS is never a fallback.
 // is_available is NO LONGER a visibility gate — it only affects the DSS score and status badge.
 // The optional ?available=1 query param is kept for backwards compatibility.
 $availFilter = $_GET['available'] ?? ($_GET['is_available'] ?? '');
@@ -74,7 +86,7 @@ $whereAvail  = ($availFilter === '1') ? "AND wp.is_available = 1" : "";
 
 $sql = "
     SELECT u.id, u.name, u.avatar,
-           wp.bio, wp.hourly_rate,
+           wp.bio, wp.hourly_rate, wp.minimum_billable_hours,
            COALESCE((SELECT ROUND(AVG(r.rating), 2) FROM reviews r WHERE r.worker_id = u.id AND r.is_hidden = 0), wp.avg_rating, 0.00) AS avg_rating,
            (SELECT COUNT(*) FROM bookings b WHERE b.worker_id = u.id AND b.status = 'completed') AS total_jobs,
            wp.is_available,
@@ -97,8 +109,10 @@ $sql = "
       AND wp.service_lat IS NOT NULL AND wp.service_lng IS NOT NULL
       $whereAvail
     GROUP BY u.id
+    HAVING matched_skills_count > 0
 ";
 
+$pdo = getDB();
 $stmt = $pdo->prepare($sql);
 $stmt->execute($params);
 $workers = $stmt->fetchAll();
@@ -123,11 +137,33 @@ $wAvail  = defined('DSS_WEIGHT_AVAILABILITY') ? (float)DSS_WEIGHT_AVAILABILITY :
 $bayesianM = defined('DSS_BAYESIAN_M') ? (float)DSS_BAYESIAN_M : 3.0;
 $bayesianPrior = defined('DSS_BAYESIAN_PRIOR') ? (float)DSS_BAYESIAN_PRIOR : 3.5;
 
-$reqDate = trim($_GET['date'] ?? '');
-$reqSlot = trim($_GET['slot'] ?? ($_GET['time_slot'] ?? ''));
+$isFutureAppointment = WorkerRecommendationRanker::isFutureAppointment($reqDate);
+$availabilityBasis = $isFutureAppointment ? 'future_appointment' : ($reqDate !== '' ? 'same_day_presence' : 'current_presence');
+$availabilityExplanation = $isFutureAppointment
+    ? (($reqSlot !== '' && $reqSlot !== 'immediate') ? 'Selected future appointment is eligible; current online status does not affect these points.' : 'At least one start time is eligible on the selected future date; current online status does not affect these points.')
+    : ($reqDate !== '' ? 'Points reflect current online and busy status, after schedule eligibility checks.' : 'Points reflect current online and busy status; no appointment has been selected.');
 $appointmentValidator = new AppointmentValidator($pdo);
+// Request-local memoization only: never reused by booking/acceptance transactions.
+$appointmentChecks = [];
+$appointmentEligible = static function(array $worker, string $at) use ($appointmentValidator, &$appointmentChecks, $requestedDuration, $lat, $lng): bool {
+    $key = $worker['id'].':'.$worker['matched_category_id'].':'.$at;
+    if (!array_key_exists($key, $appointmentChecks)) {
+        $appointmentChecks[$key] = $appointmentValidator->validateAppointment((int)$worker['id'], $at, [
+            'for_slot_view'=>true, 'category_id'=>(int)$worker['matched_category_id'],
+            'estimated_duration_hours'=>$requestedDuration, 'lat'=>$lat, 'lng'=>$lng
+        ])['valid'];
+    }
+    return $appointmentChecks[$key];
+};
 
 foreach ($workers as $w) {
+    $savedLocationValid = $w['service_lat'] !== null && $w['service_lng'] !== null
+        && isWithinBacolodBoundary((float)$w['service_lat'], (float)$w['service_lng']);
+
+    if (!$savedLocationValid) {
+        continue;
+    }
+
     $isOnline = (bool)$w['is_available'];
     $acceptsAdvanceBooking = $w['accepts_advance_booking'] !== null
         ? (bool)$w['accepts_advance_booking']
@@ -140,33 +176,27 @@ foreach ($workers as $w) {
     if (!empty($reqDate) && !empty($reqSlot) && $reqSlot !== 'immediate') {
         $slotTime = strlen($reqSlot) === 5 ? ($reqSlot . ':00') : $reqSlot;
         $scheduledAt = $reqDate . ' ' . $slotTime;
-        $validation = $appointmentValidator->validateAppointment((int)$w['id'], $scheduledAt, [
-            'for_slot_view' => true,
-            'lat'           => $lat,
-            'lng'           => $lng,
-        ]);
-        if (!$validation['valid']) {
+        if (!$appointmentEligible($w, $scheduledAt)) {
             continue; // Exclude worker due to conflict, past time, or unavailability
         }
     }
 
-    $savedLocationValid = $w['service_lat'] !== null && $w['service_lng'] !== null
-        && isWithinBacolodBoundary((float)$w['service_lat'], (float)$w['service_lng']);
-
-    if (!$savedLocationValid) {
-        continue;
+    if ($reqDate !== '' && ($reqSlot === '' || $reqSlot === 'immediate')) {
+        $hasSlot = false;
+        foreach (AppointmentValidator::STANDARD_SLOTS as $time) {
+            if ($appointmentEligible($w, $reqDate.' '.$time.':00')) { $hasSlot=true; break; }
+        }
+        if (!$hasSlot) continue;
     }
+
     $mapLat = (float)$w['service_lat'];
     $mapLng = (float)$w['service_lng'];
     $locationType = 'saved';
 
     $dist = haversine($lat, $lng, $mapLat, $mapLng);
 
-    // Enforce worker-defined service radius (NULL or 0 = no limit)
-    $radiusKm = (isset($w['service_radius_km']) && $w['service_radius_km'] !== null) ? (float)$w['service_radius_km'] : 0.0;
-    if ($radiusKm > 0 && $dist > $radiusKm) {
-        continue; // Outside worker's active operating radius
-    }
+    // Legacy radius is retained as data, never a citywide eligibility gate.
+    $radiusKm = (float)($w['service_radius_km'] ?? 0);
 
     $n = (int)($w['review_count'] ?? 0);
     $rawAvg = (float)($w['avg_rating'] ?? 0.0);
@@ -182,7 +212,8 @@ foreach ($workers as $w) {
         $wAvail,
         $bayesianM,
         $bayesianPrior,
-        $cityCoverageKm
+        $cityCoverageKm,
+        $isFutureAppointment
     );
     $bayesianRating = $scoreComponents['bayesian_rating'];
     $ratingScore = $scoreComponents['rating_score'];
@@ -190,11 +221,18 @@ foreach ($workers as $w) {
     $availScore = $scoreComponents['availability_score'];
     $finalScore = $scoreComponents['final_score'];
 
+    // Presence alone does not promise a valid appointment today.
+    $canBookToday = false;
+    if ($isOnline && !$isBusy) {
+        foreach (AppointmentValidator::STANDARD_SLOTS as $time) {
+            if ($appointmentEligible($w, date('Y-m-d').' '.$time.':00')) { $canBookToday=true; break; }
+        }
+    }
     // Derive human-readable status label
     if ($isBusy) {
         $statusLabel = 'Busy — Book for Another Date';
     } elseif ($isOnline) {
-        $statusLabel = 'Online — Available';
+        $statusLabel = 'Online — Choose an Appointment';
     } elseif ((bool)($w['accepts_advance_booking'] ?? 1)) {
         $statusLabel = 'Offline — Advance Booking';
     } else {
@@ -208,13 +246,13 @@ foreach ($workers as $w) {
     } elseif ($dist <= 3.0) {
         $matchReasons[] = 'Nearby (' . round($dist, 1) . ' km straight-line)';
     } else {
-        $matchReasons[] = 'Within radius (' . round($dist, 1) . ' km straight-line)';
+        $matchReasons[] = 'Citywide service (' . round($dist, 1) . ' km straight-line)';
     }
 
     if ($n >= 5 && $rawAvg >= 4.5) {
-        $matchReasons[] = 'Top Rated (' . number_format($rawAvg, 1) . ' ★, ' . $n . ' reviews)';
+        $matchReasons[] = 'Customer rating (' . number_format($rawAvg, 1) . ' ★, ' . $n . ' reviews)';
     } elseif ($n === 0) {
-        $matchReasons[] = 'New Verified Provider';
+        $matchReasons[] = 'No customer reviews yet';
     } else {
         $matchReasons[] = number_format($rawAvg, 1) . ' ★ (' . $n . ' ' . ($n === 1 ? 'review' : 'reviews') . ')';
     }
@@ -225,8 +263,10 @@ foreach ($workers as $w) {
         $matchReasons[] = $completedJobs . ' ' . ($completedJobs === 1 ? 'job completed' : 'jobs completed');
     }
 
-    if ($isOnline && !$isBusy) {
-        $matchReasons[] = 'Available now for instant booking';
+    if ($isFutureAppointment) {
+        $matchReasons[] = ($reqSlot !== '' && $reqSlot !== 'immediate') ? 'Eligible for selected future appointment' : 'Open slots on selected future date';
+    } elseif ($isOnline && !$isBusy) {
+        $matchReasons[] = $reqDate !== '' ? 'Online; eligible appointment required' : 'Online now; select an appointment';
     } elseif ($isBusy) {
         $matchReasons[] = 'Currently on another job';
     } elseif ((bool)($w['accepts_advance_booking'] ?? 1)) {
@@ -238,6 +278,19 @@ foreach ($workers as $w) {
         $matchReasons[] = $expYears . '+ yrs experience';
     }
 
+    $ratingExplanation = $n > 0
+        ? number_format($rawAvg, 2).' / 5 from '.$n.' customer review(s). The ranking rating blends these reviews with a '.number_format($bayesianPrior, 1).'-star starting value weighted as '.$bayesianM.' reviews.'
+        : 'No customer reviews yet. The ranking uses a '.number_format($bayesianPrior, 1).'-star starting value, not an actual customer rating.';
+    $distanceBasis = ($rawLat === null && $rawLng === null) ? 'city_center_reference' : 'customer_location';
+    $distanceExplanation = ($distanceBasis === 'city_center_reference'
+        ? 'No customer location selected: distance uses the Bacolod City centre reference.'
+        : 'Distance is measured from your selected service-location coordinates.')
+        .' It is approximate straight-line distance to the saved public worker service-area pin, not travel time, live GPS or a home address. The 25 km scale normalizes points; eligible workers serve citywide.';
+    $presenceExplanation = $isOnline ? ($isBusy ? 'Online and currently busy: 0.3 availability factor.' : 'Online and currently idle: 1.0 availability factor.') : 'Offline: 0.0 current-presence factor; eligible advance bookings remain possible.';
+    $workerAvailabilityExplanation = $availabilityExplanation.($isFutureAppointment
+        ? ' Every eligible future worker receives the same full availability contribution. Eligibility is checked again when booking.'
+        : ' '.$presenceExplanation.' Presence does not guarantee responsiveness or reserve an appointment.');
+
     // Weighted points summing to match percentage (0 - 100%)
     $ratingPts = round($ratingScore * $wRating * 100, 1);
     $proxPts   = round($proximityScore * $wProx * 100, 1);
@@ -248,6 +301,12 @@ foreach ($workers as $w) {
         'rating'          => round($ratingScore, 4),
         'proximity'       => round($proximityScore, 4),
         'availability'    => round($availScore, 4),
+        'availability_basis' => $availabilityBasis,
+        'availability_explanation' => $workerAvailabilityExplanation,
+        'rating_explanation' => $ratingExplanation,
+        'distance_basis' => $distanceBasis,
+        'distance_explanation' => $distanceExplanation,
+        'score_explanation' => 'This is a ranking score out of 100, not a probability, performance statistic or guarantee. Display values are rounded independently and may not sum exactly. Equal displayed scores may have different unrounded values; ordering uses full precision.',
         'final_score'     => round($finalScore, 4),
         'match_pct'       => $matchPct,
         'points'          => [
@@ -273,11 +332,12 @@ foreach ($workers as $w) {
         'map_lng'         => $mapLng,
         'location_type'   => $locationType,
         'is_online'       => $isOnline,
+        'can_book_today'  => $canBookToday,
         'is_busy'         => $isBusy,
         'status_label'    => $statusLabel,
-        'distance_km'     => round($dist, 2),
-        'score'           => round($finalScore, 4),
-        'bayesian_rating' => round($bayesianRating, 2),
+        'distance_km'     => $dist,
+        'score'           => $finalScore,
+        'bayesian_rating' => $bayesianRating,
         'score_breakdown' => $scoreBreakdown,
         'match_reasons'   => $matchReasons,
     ]);
@@ -404,6 +464,7 @@ $result = array_map(function($w) use ($allSkillsByWorker, $reviewBreakdownByWork
         'phone'                  => null,
         'bio'                    => $w['bio'],
         'hourly_rate'            => (float)$w['hourly_rate'],
+        'minimum_billable_hours' => (float)$w['minimum_billable_hours'],
         'rate_badge'             => ((int)($w['is_verified'] ?? 0) === 1) ? 'Verified Pro' : null,
         'avg_rating'             => (float)$w['avg_rating'],
         'review_count'           => (int)($w['review_count'] ?? 0),
@@ -413,7 +474,7 @@ $result = array_map(function($w) use ($allSkillsByWorker, $reviewBreakdownByWork
         'is_available'           => $isOnline,   // kept for backwards compat with existing JS
         'is_online'              => $isOnline,   // explicit alias
         'is_busy'                => $isBusy,
-        'can_book_immediate'     => $isOnline && !$isBusy,
+        'can_book_immediate'     => (bool)$w['can_book_today'],
         'accepts_advance_booking'=> $acceptsAdvanceBooking,
         'status_label'           => $w['status_label'],
         // Public discovery exposes the saved service-area pin only, never current GPS.
@@ -425,10 +486,10 @@ $result = array_map(function($w) use ($allSkillsByWorker, $reviewBreakdownByWork
         'service_icon'           => ($allSkillsByWorker[(int)$w['id']] ?? [])[0]['icon'] ?? 'wrench',
         'all_skills'             => $allSkillsByWorker[(int)$w['id']] ?? [],
         'matched_skills_count'   => (int)($w['matched_skills_count'] ?? 0),
-        'distance_km'            => $w['distance_km'],
-        'score'                  => $w['score'],
+        'distance_km'            => round($w['distance_km'], 2),
+        'score'                  => round($w['score'], 4),
         'rating'                 => $w['avg_rating'],
-        'bayesian_rating'        => $w['bayesian_rating'],
+        'bayesian_rating'        => round($w['bayesian_rating'], 2),
         'score_breakdown'        => $w['score_breakdown'],
         'match_reasons'          => $w['match_reasons'],
         'review_breakdown'       => $reviewBreakdownByWorker[(int)$w['id']] ?? [

@@ -1,6 +1,13 @@
 <?php
 
 class WorkerRecommendationRanker {
+    /** A date classifies ranking only; callers must first enforce appointment eligibility. */
+    public static function isFutureAppointment(string $requestedDate, ?int $now = null): bool {
+        $today = (new DateTimeImmutable('@'.($now ?? time())))
+            ->setTimezone(new DateTimeZone('Asia/Manila'))->format('Y-m-d');
+        return $requestedDate !== '' && $requestedDate > $today;
+    }
+
     public static function score(
         float $averageRating,
         int $reviewCount,
@@ -12,13 +19,14 @@ class WorkerRecommendationRanker {
         float $availabilityWeight,
         float $bayesianM,
         float $bayesianPrior,
-        float $cityCoverageKm
+        float $cityCoverageKm,
+        bool $isFutureAppointment = false
     ): array {
         $bayesianRating = (($reviewCount * $averageRating) + ($bayesianM * $bayesianPrior))
             / ($reviewCount + $bayesianM);
         $ratingScore = min(1.0, max(0.0, $bayesianRating / 5.0));
         $proximityScore = 1.0 - min($distanceKm / $cityCoverageKm, 1.0);
-        $availabilityScore = ($isOnline && !$isBusy) ? 1.0 : ($isOnline ? 0.3 : 0.0);
+        $availabilityScore = $isFutureAppointment ? 1.0 : (($isOnline && !$isBusy) ? 1.0 : ($isOnline ? 0.3 : 0.0));
         $finalScore = ($ratingScore * $ratingWeight)
             + ($proximityScore * $proximityWeight)
             + ($availabilityScore * $availabilityWeight);

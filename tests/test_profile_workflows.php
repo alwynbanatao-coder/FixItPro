@@ -3,7 +3,7 @@ ob_start();
 require_once __DIR__.'/test_guard.php';
 require_once __DIR__.'/../includes/auth.php';
 require_once __DIR__.'/../includes/worker_profile_workflows.php';
-if(!in_array(DB_NAME,['fixitpro_profile42_test','fixitpro_phase4_integration_test'],true)||getDB()->query('SELECT DATABASE()')->fetchColumn()!==DB_NAME)throw new RuntimeException('Exact profile test database required.');
+if(!in_array(DB_NAME,['fixitpro_profile42_test','fixitpro_phase4_integration_test','fixitpro_discovery52_test','fixitpro_eligibility53_test','fixitpro_scoring54_test','fixitpro_explanation55_test','fixitpro_phase5_final_run_test'],true)||getDB()->query('SELECT DATABASE()')->fetchColumn()!==DB_NAME)throw new RuntimeException('Exact profile test database required.');
 $pdo=getDB();$dir=getenv('AUTH42_PRIVATE_DIR');if(!$dir||!is_dir($dir))throw new RuntimeException('Private synthetic fixture directory required.');
 function profile42File(string $path,?int $error=null):array{return ['name'=>basename($path),'tmp_name'=>$path,'size'=>is_file($path)?filesize($path):0,'error'=>$error??UPLOAD_ERR_OK,'type'=>''];}
 function profile42State(PDO $pdo,int $id):array{$q=$pdo->prepare('SELECT * FROM users WHERE id=?');$q->execute([$id]);$user=$q->fetch();$q=$pdo->prepare('SELECT * FROM worker_profiles WHERE user_id=?');$q->execute([$id]);$p=$q->fetch();return [$user,$p];}
