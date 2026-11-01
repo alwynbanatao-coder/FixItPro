@@ -98,6 +98,11 @@ try {
         ]);
         exit;
     }
+    if (AppointmentValidator::isPendingRequestExpired($booking)) {
+        http_response_code(409);
+        echo json_encode(['success'=>false, 'error'=>'This booking request has expired. Refresh your request list.']);
+        exit;
+    }
 
     $bookingService = new BookingService($pdo, $workerId, ROLE_WORKER);
 
@@ -127,7 +132,9 @@ try {
                 'lng'            => $booking['lng'] !== null ? (float)$booking['lng'] : null,
                 'scheduled_at'   => $booking['scheduled_at'],
                 'notes'          => $booking['notes'] ?? '',
-                'total_price'    => (float)($booking['total_price'] ?? 0.0),
+                'total_price'    => $booking['total_price'] === null ? null : (float)$booking['total_price'],
+                'estimated_labor_cost' => $booking['estimated_labor_cost'],
+                'estimated_duration_hours' => $booking['estimated_duration_hours'],
                 'status'         => $newStatus,
             ]
         ]);
@@ -140,18 +147,20 @@ try {
         echo json_encode([
             'success'        => true,
             'action'         => 'reject',
-            'status'         => 'rejected',
+            'status'         => $newStatus,
             'booking_status' => $newStatus,
             'booking_id'     => $bookingId,
-            'message'        => 'Job declined. Re-routing dispatch.',
+            'message'        => 'Job declined. Your remaining requests are still available.',
         ]);
         exit;
     }
 
 } catch (Throwable $e) {
-    http_response_code(400);
+    $safe = $e instanceof DomainException || ($action !== 'accept' && !$e instanceof PDOException && $e instanceof Exception);
+    if (!$safe) error_log('Worker job action failed: ' . $e->getMessage());
+    http_response_code($safe ? 400 : 500);
     echo json_encode([
         'success' => false,
-        'error'   => $e->getMessage()
+        'error'   => $safe ? $e->getMessage() : 'Could not update this booking. Please refresh and try again.'
     ]);
 }

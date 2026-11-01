@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/BookingPricing.php';
 /**
  * FixItPro — Shared Appointment & Scheduling Validator
  *
@@ -16,23 +17,31 @@ class AppointmentValidator {
     ];
 
     private PDO $pdo;
+    private Closure $clock;
 
-    public function __construct(PDO $pdo) {
+    public function __construct(PDO $pdo, ?callable $clock = null) {
         $this->pdo = $pdo;
+        $this->clock = $clock === null ? static fn(): int => time() : Closure::fromCallable($clock);
     }
 
     public static function isPendingRequestExpired(array $booking, ?int $now = null): bool {
+        $deadline = self::pendingRequestDeadline($booking);
+        return $deadline === null || ($now ?? time()) >= $deadline;
+    }
+
+    /** Stored DATETIME values use the application's Asia/Manila timezone. */
+    public static function pendingRequestDeadline(array $booking): ?int {
         if (!empty($booking['pending_expires_at'])) {
             $expiresAt = strtotime((string)$booking['pending_expires_at']);
-            return !$expiresAt || ($now ?? time()) >= $expiresAt;
+            return $expiresAt === false ? null : $expiresAt;
         }
         $createdTs = strtotime((string)($booking['created_at'] ?? ''));
         $scheduledTs = strtotime((string)($booking['scheduled_at'] ?? ''));
         if (!$createdTs || !$scheduledTs) {
-            return true;
+            return null;
         }
         $maxPendingSec = (defined('BOOKING_REQUEST_EXPIRY_HOURS') ? BOOKING_REQUEST_EXPIRY_HOURS : 24) * 3600;
-        return ($now ?? time()) >= min($createdTs + $maxPendingSec, $scheduledTs);
+        return min($createdTs + $maxPendingSec, $scheduledTs);
     }
 
     public static function isBookableByAvailability(bool $isAvailable, ?bool $acceptsAdvanceBooking): bool {
@@ -56,7 +65,7 @@ class AppointmentValidator {
     public function getWorkerContext(int $workerUserId): ?array {
         $stmt = $this->pdo->prepare("
             SELECT u.id AS user_id, u.name, u.role, u.is_active, u.is_verified, u.email_verified_at,
-                   wp.id AS profile_id, wp.hourly_rate, wp.is_available, wp.accepts_advance_booking,
+                   wp.id AS profile_id, wp.hourly_rate, wp.minimum_billable_hours, wp.is_available, wp.accepts_advance_booking,
                    wp.service_radius_km, wp.service_lat, wp.service_lng, wp.lat AS profile_lat, wp.lng AS profile_lng
             FROM users u
             JOIN worker_profiles wp ON wp.user_id = u.id
@@ -92,6 +101,13 @@ class AppointmentValidator {
      * @return array ['valid' => bool, 'reason' => string]
      */
     public function validateAppointment(int $workerUserId, string $scheduledAt, array $options = []): array {
+        $accepting = ($options['context'] ?? 'creation') === 'acceptance';
+        try {
+            $durationHours = array_key_exists('estimated_duration_hours', $options)
+                ? BookingPricing::estimatedDuration($options['estimated_duration_hours']) : 2;
+        } catch (InvalidArgumentException $exception) {
+            return ['valid'=>false, 'reason'=>$exception->getMessage()];
+        }
         $scheduledTs = strtotime($scheduledAt);
         if (!$scheduledTs) {
             return ['valid' => false, 'reason' => 'Invalid date and time selected.'];
@@ -99,8 +115,11 @@ class AppointmentValidator {
 
         $dateStr = date('Y-m-d', $scheduledTs);
         $timeStr = date('H:i', $scheduledTs);
-        $todayStr = date('Y-m-d');
-        $now = time();
+        $now = ($this->clock)();
+        $todayStr = date('Y-m-d', $now);
+        if ($accepting && $scheduledTs <= $now) {
+            return ['valid'=>false, 'reason'=>'The scheduled appointment has already started.'];
+        }
 
         // 1. Standard Start Time
         if (!self::isStandardSlot($timeStr)) {
@@ -112,7 +131,7 @@ class AppointmentValidator {
             return ['valid' => false, 'reason' => 'Cannot schedule appointments in the past.'];
         }
         $maxHorizonDays = defined('BOOKING_MAX_HORIZON_DAYS') ? BOOKING_MAX_HORIZON_DAYS : 30;
-        $maxDateStr = date('Y-m-d', strtotime("+{$maxHorizonDays} days"));
+        $maxDateStr = date('Y-m-d', strtotime("+{$maxHorizonDays} days", $now));
         if ($dateStr > $maxDateStr) {
             return ['valid' => false, 'reason' => "Bookings can only be scheduled up to {$maxHorizonDays} days in advance."];
         }
@@ -134,17 +153,17 @@ class AppointmentValidator {
         if (!self::isBookableByAvailability($isOnline, $worker['accepts_advance_booking'] !== null ? $acceptsAdvance : null)) {
             return ['valid' => false, 'reason' => 'Worker is offline and not accepting advance bookings.'];
         }
-        if (!$isOnline && $dateStr === $todayStr) {
+        if (!$accepting && !$isOnline && $dateStr === $todayStr) {
             return ['valid' => false, 'reason' => 'Worker is offline today. Please choose a future date for advance booking.'];
         }
 
         // 5. Lead Time
         $leadHours = defined('BOOKING_MIN_LEAD_HOURS') ? BOOKING_MIN_LEAD_HOURS : 1;
         $minLeadSeconds = $leadHours * 3600;
-        if ($isOnline && $scheduledTs <= ($now + $minLeadSeconds)) {
+        if (!$accepting && $isOnline && $scheduledTs <= ($now + $minLeadSeconds)) {
             return ['valid' => false, 'reason' => "Appointments must be scheduled at least {$leadHours} hour(s) in advance."];
         }
-        if (!$isOnline && $scheduledTs < strtotime('tomorrow', strtotime('today'))) {
+        if (!$accepting && !$isOnline && $scheduledTs < strtotime('tomorrow', strtotime($todayStr))) {
             return ['valid' => false, 'reason' => 'Advance booking must be scheduled for tomorrow or later because the worker is offline.'];
         }
 
@@ -166,7 +185,7 @@ class AppointmentValidator {
             return ['valid' => false, 'reason' => 'Worker is not scheduled to work on this day.'];
         }
 
-        $durationMinutes = defined('BOOKING_ESTIMATED_DURATION_MINUTES') ? BOOKING_ESTIMATED_DURATION_MINUTES : 120;
+        $durationMinutes = $durationHours * 60;
         $appointmentEndTs = $scheduledTs + ($durationMinutes * 60);
 
         $shiftStart = substr((string)$scheduleRow['start_time'], 0, 5);
@@ -175,7 +194,7 @@ class AppointmentValidator {
         $slotEnd    = date('H:i', $appointmentEndTs);
 
         // "The entire interval must fit the worker’s working hours"
-        if ($slotStart < $shiftStart || $slotEnd > $shiftEnd) {
+        if ($slotStart < $shiftStart || $appointmentEndTs > strtotime($dateStr . ' ' . $shiftEnd . ':00')) {
             return ['valid' => false, 'reason' => "Appointment interval ({$slotStart} - {$slotEnd}) falls outside the worker’s working hours ({$shiftStart} - {$shiftEnd})."];
         }
 
@@ -226,7 +245,7 @@ class AppointmentValidator {
         $windowEnd   = date('Y-m-d H:i:s', $scheduledTs + 86400);
 
         $sql = "
-            SELECT id, scheduled_at, status, created_at, updated_at, pending_expires_at
+            SELECT id, scheduled_at, status, created_at, updated_at, pending_expires_at, estimated_duration_hours
             FROM bookings
             WHERE worker_id = ?
               AND status IN ('pending', 'accepted', 'arrived', 'in_progress', 'reschedule_requested', 'overdue')
@@ -249,7 +268,7 @@ class AppointmentValidator {
             }
 
             $bStartTs = strtotime($b['scheduled_at']);
-            $bEndTs   = $bStartTs + $durationSec;
+            $bEndTs   = $bStartTs + (int)(BookingPricing::reservationHours($b) * 3600);
 
             // Two intervals overlap if max(start1, start2) < min(end1 + buffer, end2 + buffer)
             $overlap = ($scheduledTs < ($bEndTs + $bufferSec)) && ($bStartTs < ($appointmentEndTs + $bufferSec));
@@ -265,7 +284,7 @@ class AppointmentValidator {
         $customerId = (int)($options['customer_id'] ?? 0);
         if ($customerId > 0) {
             $custSql = "
-                SELECT id, scheduled_at, status, created_at, pending_expires_at FROM bookings
+                SELECT id, scheduled_at, status, created_at, pending_expires_at, estimated_duration_hours FROM bookings
                 WHERE customer_id = ?
                   AND worker_id = ?
                   AND status IN ('pending', 'accepted')
@@ -283,7 +302,7 @@ class AppointmentValidator {
                     continue;
                 }
                 $cbStartTs = strtotime($cb['scheduled_at']);
-                $cbEndTs   = $cbStartTs + $durationSec;
+                $cbEndTs   = $cbStartTs + (int)(BookingPricing::reservationHours($cb) * 3600);
                 if (($scheduledTs < ($cbEndTs + $bufferSec)) && ($cbStartTs < ($appointmentEndTs + $bufferSec))) {
                     return [
                         'valid' => false,

@@ -1,23 +1,15 @@
 <?php
 require_once __DIR__ . '/../includes/auth.php';
+require_once __DIR__ . '/../includes/classes/TravelEligibility.php';
+require_once __DIR__ . '/../includes/classes/ArrivalPolicy.php';
+require_once __DIR__ . '/../includes/classes/ActiveJobPolicy.php';
 requireLogin(ROLE_WORKER);
 $user   = getCurrentUser();
 $pdo    = getDB();
 $wp     = getCurrentWorkerProfile();
 
-// Incoming booking requests
-$stmt = $pdo->prepare("
-    SELECT b.*, c.name AS cat_name, c.icon AS cat_icon,
-           u.name AS customer_name, u.phone AS customer_phone,
-           u.address AS customer_address
-    FROM bookings b
-    JOIN categories c ON b.category_id = c.id
-    JOIN users u ON b.customer_id = u.id
-    WHERE b.worker_id = ? AND b.status = 'pending'
-    ORDER BY b.scheduled_at ASC, b.created_at ASC
-");
-$stmt->execute([$user['id']]);
-$pendingBookings = $stmt->fetchAll();
+require_once __DIR__ . '/../includes/worker_pending_requests.php';
+$pendingBookings = getWorkerPendingRequests($pdo, (int)$user['id']);
 
 // Appointments scheduled for today and later, kept separate for quick scanning.
 $stmt = $pdo->prepare("
@@ -46,7 +38,11 @@ $stmt = $pdo->prepare("
 $stmt->execute([$user['id']]);
 $upcomingBookings = $stmt->fetchAll();
 
-// Active job
+// Explicit selection stays bound across reloads; otherwise prefer lifecycle occupancy.
+$activeSessions = ActiveJobPolicy::sessions($pdo, (int)$user['id']);
+$selectedBookingId = max(0, (int)($_GET['booking_id'] ?? 0));
+$selectionClause = $selectedBookingId > 0 ? ' AND b.id=?' : '';
+$activePredicate = ActiveJobPolicy::sql();
 $stmt = $pdo->prepare("
     SELECT b.*, c.name AS cat_name, c.icon AS cat_icon,
            u.name AS customer_name, u.phone AS customer_phone
@@ -54,11 +50,23 @@ $stmt = $pdo->prepare("
     JOIN categories c ON b.category_id = c.id
     JOIN users u ON b.customer_id = u.id
     WHERE b.worker_id = ? AND b.status IN ('accepted','arrived','in_progress')
+      $selectionClause
+    ORDER BY CASE WHEN b.status='in_progress' THEN 0 WHEN b.status='arrived' THEN 1 WHEN $activePredicate THEN 2 ELSE 3 END, b.scheduled_at ASC, b.id ASC
     LIMIT 1
 ");
-$stmt->execute([$user['id']]);
+$stmt->execute($selectedBookingId > 0 ? [$user['id'], $selectedBookingId] : [$user['id']]);
 $activeJob = $stmt->fetch();
-$activeTravelBookingId = $activeJob && $activeJob['status'] === 'accepted' && !empty($activeJob['travel_started_at'])
+$arrivalRequest = null;
+if ($activeJob) {
+    $arrivalStmt = $pdo->prepare('SELECT id,status,resolution_reason FROM booking_arrival_requests WHERE booking_id=? ORDER BY id DESC LIMIT 1');
+    $arrivalStmt->execute([(int)$activeJob['id']]);
+    $arrivalRequest = $arrivalStmt->fetch() ?: null;
+}
+$arrivalRequestState = $arrivalRequest ? $arrivalRequest['id'] . ':' . $arrivalRequest['status'] : '';
+$canStartWork = $activeJob && $activeJob['status'] === 'arrived' && count($activeSessions) === 1 && ArrivalPolicy::confirmed($pdo, $activeJob);
+$travelEligibility = $activeJob ? ActiveJobPolicy::travelEligibility($pdo, $activeJob) : ['can_start'=>false,'reason'=>''];
+if (!$user['is_verified'] || empty($user['email_verified_at'])) $travelEligibility = ['can_start'=>false,'reason'=>'Worker approval and email verification are required before travel.'];
+$activeTravelBookingId = $activeJob && ActiveJobPolicy::canTrack($activeJob, $activeSessions)
     ? (int)$activeJob['id']
     : 0;
 
@@ -134,6 +142,7 @@ include __DIR__ . '/../includes/header.php';
 <script>
 window.FIXITPRO_CSRF_TOKEN = '<?= csrf() ?>';
 window.FIXITPRO_BASE_URL = '<?= BASE_URL ?>';
+window.FIXITPRO_SERVER_NOW_MS = <?= (int)floor(microtime(true) * 1000) ?>;
 </script>
 
 <!-- Native HTML5 Audio Chime with base64 2-tone bell chime -->
@@ -141,16 +150,16 @@ window.FIXITPRO_BASE_URL = '<?= BASE_URL ?>';
   <source src="data:audio/wav;base64,UklGRnoGAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YVYGAACBhYqFb210eYmSkpucnp6fnqGjpKWmpqeqqqurq6ytrq2urq2tra6trq2tra2tra2traysrKysrKysrKysrKysrKysrKysrKysrKysrKysrKysrKysrKysrKysrKysrKysrKysrKysrKysrKysrKysrKysrKysrKysrKysrKys" type="audio/wav">
 </audio>
 
-<!-- Incoming Job Modal (5-Minute Window) -->
+<div id="dispatchStatus" class="alert alert-warning alert-persistent" role="status" hidden></div><!-- Incoming Job Modal: stored booking deadline -->
 <div id="incomingJobModal" class="dispatch-modal-overlay" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="modalClientName">
   <div class="dispatch-modal-card">
-    <div class="dispatch-modal-header">
+    <div class="dispatch-modal-header" style="flex-wrap:wrap;gap:.5rem;">
       <span class="dispatch-badge">
         <span class="dispatch-pulse-dot"></span>
         Incoming Request
       </span>
-      <div class="dispatch-timer-box">
-        <span class="dispatch-timer-val" id="modalTimerVal">05:00</span>
+      <button type="button" id="btnDispatchClose" class="btn btn-ghost btn-sm" style="color:#E2E8F0;" aria-label="Close request popup">Close</button><div class="dispatch-timer-box">
+        <span class="dispatch-timer-val" id="modalTimerVal">—</span>
         <span class="dispatch-timer-lbl">Remaining</span>
       </div>
     </div>
@@ -188,7 +197,7 @@ window.FIXITPRO_BASE_URL = '<?= BASE_URL ?>';
       </div>
     </div>
 
-    <div class="dispatch-modal-actions">
+    <p id="dispatchModalStatus" role="status" style="padding:0 1.5rem;color:var(--text-secondary)"></p><div class="dispatch-modal-actions">
       <button type="button" id="btnDispatchAccept" class="btn-dispatch-accept">
         <?= svgIcon('checkmark', 18) ?> Accept Job
       </button>
@@ -230,6 +239,11 @@ window.FIXITPRO_BASE_URL = '<?= BASE_URL ?>';
 </div>
 <?php endif; ?>
 
+<?php if ($selectedBookingId > 0 && !$activeJob): ?>
+<p class="alert alert-info alert-persistent" role="status">This selected booking has ended or is unavailable. Location sharing from this page is stopped. <a href="<?= BASE_URL ?>/worker/dashboard.php">Open the current job dashboard</a>.</p>
+<?php elseif (count($activeSessions) > 1): ?>
+<p class="alert alert-warning alert-persistent" role="status">Conflicting active jobs need review. Location sharing is paused; contact support before starting another job.</p>
+<?php endif; ?>
 <!-- Active Job Handoff Section (Simplified View) -->
 <div id="activeJobHandoffSection" class="active-job-handoff-card" style="<?= $activeJob ? 'display:block;' : 'display:none;' ?>">
   <div class="active-job-header">
@@ -240,8 +254,10 @@ window.FIXITPRO_BASE_URL = '<?= BASE_URL ?>';
       <h2 style="margin:0.5rem 0 0.2rem;font-size:1.35rem;font-weight:700;color:var(--text-primary);">
         <span id="activeJobServiceName"><?= $activeJob ? e($activeJob['cat_name']) : 'Service' ?></span> · <span id="activeJobCustomerName"><?= $activeJob ? e($activeJob['customer_name']) : 'Customer' ?></span>
       </h2>
+      <?php if ($activeJob): ?><small id="selectedJobIdentity">Booking #<?= (int)$activeJob['id'] ?> · <?= $activeSessions && (int)$activeSessions[0]['id'] === (int)$activeJob['id'] ? 'Active job' : 'Selected appointment' ?></small><?php endif; ?>
       <div style="font-size:0.88rem;color:var(--text-secondary);display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:0.35rem;">
         <span id="activeJobScheduledAt"><?= $activeJob ? date('D, M j · g:i A', strtotime($activeJob['scheduled_at'])) : '' ?></span>
+        <span id="activeJobEstimate"><?php if ($activeJob && $activeJob['estimated_duration_hours'] !== null): ?>Estimated work: <?= (int)$activeJob['estimated_duration_hours'] ?> hours · Est. ₱<?= number_format((float)$activeJob['estimated_labor_cost'], 2) ?><?php endif; ?></span>
         <a href="<?= $activeJob && !empty($activeJob['customer_phone']) ? 'tel:' . e((string)$activeJob['customer_phone']) : '#' ?>" id="activeJobPhoneLink" style="<?= $activeJob && !empty($activeJob['customer_phone']) ? '' : 'display:none;' ?>;color:var(--color-primary);font-weight:600;text-decoration:none;">
           <?= svgIcon('phone', 14) ?> <span id="activeJobPhoneText">Call <?= $activeJob && !empty($activeJob['customer_phone']) ? e((string)$activeJob['customer_phone']) : '' ?></span>
         </a>
@@ -273,6 +289,11 @@ window.FIXITPRO_BASE_URL = '<?= BASE_URL ?>';
     </a>
   </div>
 
+  <div style="margin:.75rem 0">
+    <p id="workerGpsStatus" role="status" style="color:var(--text-secondary);font-size:.875rem"></p>
+    <button id="workerGpsRetry" type="button" class="btn btn-secondary btn-sm" hidden>Retry location access</button>
+    <?php if ($activeTravelBookingId): ?><small style="display:block;color:var(--text-secondary)">Keep this booking page open and visible during travel. Background tabs or a locked screen may delay GPS updates.</small><?php endif; ?>
+  </div>
   <!-- Quick Action Buttons -->
   <div class="active-job-quick-actions">
     <a href="<?= BASE_URL ?>/chat.php<?= $activeJob ? '?booking_id=' . (int)$activeJob['id'] : '' ?>" id="btnActiveJobChat" class="btn btn-secondary btn-sm">
@@ -281,25 +302,42 @@ window.FIXITPRO_BASE_URL = '<?= BASE_URL ?>';
     
     <?php if ($activeJob): ?>
       <?php if ($activeJob['status'] === 'accepted' && empty($activeJob['travel_started_at'])): ?>
-      <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:inline;flex:1 1 auto;">
+      <form id="travelStartForm" method="POST" action="<?= BASE_URL ?>/api/booking.php" data-travel-eligible="<?= $travelEligibility['can_start'] ? '1' : '0' ?>" style="display:inline;flex:1 1 auto;">
         <input type="hidden" name="action" value="start_travel"><input type="hidden" name="id" value="<?= $activeJob['id'] ?>"><input type="hidden" name="csrf_token" value="<?= csrf() ?>">
-        <button type="submit" class="btn btn-primary btn-sm" style="width:100%" data-confirm="Start travelling to client location?">
-          <?= svgIcon('map', 16) ?> Mark En Route
+        <button id="btnStartTravel" type="submit" class="btn btn-primary btn-sm" style="width:100%" <?= !$travelEligibility['can_start'] ? 'disabled' : '' ?> aria-describedby="travelEligibilityMessage">
+          <?= svgIcon('map', 16) ?> Continue Travel
         </button>
+        <small id="travelEligibilityMessage" role="status" style="display:block;margin-top:.5rem;color:var(--text-secondary)"><?= e($travelEligibility['reason']) ?></small>
       </form>
       <?php elseif ($activeJob['status'] === 'accepted' && !empty($activeJob['travel_started_at'])): ?>
-      <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:inline;flex:1 1 auto;">
+      <div style="flex:1 1 100%;min-width:0">
+      <form id="arrivalGpsForm" method="POST" action="<?= BASE_URL ?>/api/booking.php" data-travel-session="<?= (int)$activeJob['travel_started_at_ms'] ?>" style="display:block">
         <input type="hidden" name="action" value="mark_arrived"><input type="hidden" name="id" value="<?= (int)$activeJob['id'] ?>"><input type="hidden" name="csrf_token" value="<?= csrf() ?>">
-        <button type="submit" class="btn btn-primary btn-sm" style="width:100%" data-confirm="Mark yourself as arrived at the address?">
-          <?= svgIcon('checkmark', 16) ?> Mark as Arrived
+        <button type="submit" class="btn btn-primary btn-sm" style="width:100%" <?= !$activeTravelBookingId ? 'disabled' : '' ?>>
+          <?= svgIcon('checkmark', 16) ?> I've Arrived
         </button>
       </form>
+      <p id="arrivalFeedback" role="status" style="color:var(--text-secondary);font-size:.875rem;margin:.5rem 0">GPS will verify arrival at the confirmed destination. If unavailable, request manual confirmation below.</p>
+      <?php if (($arrivalRequest['status'] ?? '') === 'pending'): ?>
+        <p id="arrivalPending" role="status">Pending Confirmation — waiting for the customer or administrator. Start Work remains unavailable.</p>
+      <?php elseif (empty($activeJob['proposed_time'])): ?>
+        <?php if (($arrivalRequest['status'] ?? '') === 'rejected'): ?><p role="status">Arrival was not confirmed. Retry GPS or submit a new request. <?= e($arrivalRequest['resolution_reason'] ?? '') ?></p><?php endif; ?>
+        <details id="manualArrivalDetails"><summary>Request Manual Confirmation</summary>
+        <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.5rem;margin-top:.5rem">
+          <input type="hidden" name="action" value="request_manual_arrival"><input type="hidden" name="id" value="<?= (int)$activeJob['id'] ?>"><input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+          <label>Why confirmation is needed<textarea class="form-control" name="reason" required minlength="10" maxlength="2000" rows="2"></textarea></label>
+          <label>GPS or destination problem<textarea class="form-control" name="gps_failure_details" required minlength="5" maxlength="2000" rows="2"></textarea></label>
+          <button class="btn btn-secondary btn-sm" type="submit" data-confirm="Request independent arrival confirmation? This does not start work.">Send confirmation request</button>
+        </form></details>
+      <?php else: ?><p>Resolve the rescheduling proposal before confirming arrival.</p><?php endif; ?>
+      </div>
       <?php elseif ($activeJob['status'] === 'arrived'): ?>
       <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:inline;flex:1 1 auto;">
         <input type="hidden" name="action" value="start"><input type="hidden" name="id" value="<?= $activeJob['id'] ?>"><input type="hidden" name="csrf_token" value="<?= csrf() ?>">
-        <button type="submit" class="btn btn-primary btn-sm" style="width:100%" data-confirm="Start service now?">
-          <?= svgIcon('wrench', 16) ?> Mark In Progress
+        <button type="submit" class="btn btn-primary btn-sm" style="width:100%" data-confirm="Start service now?" <?= !$canStartWork ? 'disabled' : '' ?>>
+          <?= svgIcon('wrench', 16) ?> Start Work
         </button>
+        <small role="status"><?= $canStartWork ? 'Arrival confirmed by ' . (($activeJob['arrival_method'] ?? '') === 'gps' ? 'GPS.' : 'customer or administrator.') : 'Arrival evidence is missing. Contact support before starting work.' ?></small>
       </form>
       <?php elseif ($activeJob['status'] === 'in_progress'): ?>
       <div id="completionArea" style="width:100%">
@@ -312,11 +350,12 @@ window.FIXITPRO_BASE_URL = '<?= BASE_URL ?>';
             <img id="photoPreviewImg" src="" style="width:100%;height:180px;object-fit:cover;" alt="Proof Preview">
             <button type="button" onclick="removePhoto()" style="position:absolute;top:.5rem;right:.5rem;background:rgba(0,0,0,.6);border:none;border-radius:50%;width:28px;height:28px;color:#fff;">✕</button>
           </div>
+          <p id="photoFileName" style="font-size:.8rem;overflow-wrap:anywhere;margin-top:.5rem"></p>
         </div>
         <input type="file" id="proofInput" name="proof_image" accept="image/*" style="display:none" form="completeForm" onchange="handlePhotoSelection(this)">
         <form method="POST" action="<?= BASE_URL ?>/api/booking.php" id="completeForm" style="display:none;margin-top:.75rem" enctype="multipart/form-data">
           <input type="hidden" name="action" value="complete"><input type="hidden" name="id" value="<?= $activeJob['id'] ?>"><input type="hidden" name="csrf_token" value="<?= csrf() ?>">
-          <button type="submit" class="btn btn-secondary btn-sm" style="width:100%"><?= svgIcon('checkmark', 16) ?> Complete Job</button>
+          <button type="submit" class="btn btn-secondary btn-sm" style="width:100%" data-confirm="Complete this job and finalize its recorded labor billing?"><?= svgIcon('checkmark', 16) ?> Complete Job</button>
         </form>
       </div>
       <?php endif; ?>
@@ -359,13 +398,12 @@ window.FIXITPRO_BASE_URL = '<?= BASE_URL ?>';
   <a href="<?= BASE_URL ?>/worker/calendar.php" class="btn btn-ghost btn-sm">Schedule &amp; availability</a>
 </div>
 
-<?php if ($pendingBookings): ?>
-<div class="alert alert-warning" role="status">
-  <?= count($pendingBookings) ?> booking request<?= count($pendingBookings) === 1 ? '' : 's' ?> waiting for your response.
+<div id="pendingRequestNotice" class="alert alert-warning alert-persistent" role="status" <?= !$pendingBookings ? 'hidden' : '' ?>>
+  <span id="pendingRequestNoticeCount"><?= count($pendingBookings) ?></span> booking requests waiting for your response.
   <a href="#incoming-requests" style="font-weight:700;text-decoration:underline">Review requests</a>
 </div>
-<?php endif; ?>
 
+</div><!-- /#idleDashboardWidgets; appointments remain available during an active job -->
 <section class="card mb-3" aria-labelledby="today-title">
   <div class="flex-between mb-2">
     <h3 id="today-title">Today's Appointments <span class="badge badge-neutral"><?= count($todayBookings) ?></span></h3>
@@ -388,9 +426,10 @@ window.FIXITPRO_BASE_URL = '<?= BASE_URL ?>';
         <div style="font-size:.875rem;color:var(--text-secondary)"><?= e($appointment['customer_name']) ?> · <?= e($appointment['address']) ?></div>
         <?php if (!empty($appointment['customer_phone'])): ?><a href="tel:<?= e($appointment['customer_phone']) ?>" style="font-size:.875rem">Call <?= e($appointment['customer_phone']) ?></a><?php endif; ?>
       </div>
-      <div style="display:flex;align-items:center;gap:.75rem">
+      <div style="display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;max-width:100%">
         <span data-status="<?= e($appointment['status']) ?>"><?= e(ucwords(str_replace('_', ' ', $appointment['status']))) ?></span>
         <a href="<?= e($appointmentMapUrl) ?>" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm">Open route ↗</a>
+        <a href="<?= BASE_URL ?>/worker/dashboard.php?booking_id=<?= (int)$appointment['id'] ?>#activeJobHandoffSection" class="btn btn-ghost btn-sm">Manage job</a>
         <button type="button" onclick="fileComplaint(<?= (int)$appointment['id'] ?>, '<?= e(addslashes($appointment['cat_name'])) ?>')" class="btn btn-ghost btn-sm" style="color:var(--color-danger);border:1px solid var(--border);" title="Report Dispute / Customer Issue">
           <?= svgIcon('alert', 12) ?> Dispute
         </button>
@@ -401,47 +440,7 @@ window.FIXITPRO_BASE_URL = '<?= BASE_URL ?>';
   <?php endif; ?>
 </section>
 
-<!-- Pending Booking Requests -->
-<div class="card mb-3" id="incoming-requests">
-  <div class="flex-between mb-2">
-    <h3>Incoming Requests <span class="badge badge-warning"><?= count($pendingBookings) ?></span></h3>
-  </div>
-  <?php if (empty($pendingBookings)): ?>
-  <div class="empty-state" style="padding:2rem">
-    <div class="icon"><?= svgIcon('clipboard', 48, 'icon-xl') ?></div>
-    <h3>No pending requests</h3>
-    <p>New requests appear here whether they arrive while you are online or as advance requests while offline.</p>
-  </div>
-  <?php else: ?>
-  <div style="display:flex;flex-direction:column;gap:1rem">
-    <?php foreach ($pendingBookings as $b): ?>
-    <div class="booking-card">
-      <div class="booking-header">
-        <div>
-          <h4 style="display:flex;align-items:center;gap:6px;"><?= getCategoryIconSvg($b['cat_icon'] ?? $b['cat_name'], 16) ?> <?= e($b['cat_name']) ?></h4>
-          <div class="booking-meta">
-            By <?= e($b['customer_name']) ?> · <?= date('M d, Y g:i A', strtotime($b['scheduled_at'])) ?>
-          </div>
-          <?php if (!empty($b['is_advance_booking'])): ?><div class="badge badge-warning" style="display:inline-flex;margin-top:.4rem">Advance request · Pending Worker Confirmation</div><?php endif; ?>
-          <?php if (strtotime($b['scheduled_at']) <= time() + 86400): ?><strong style="display:inline-block;margin-top:.4rem;color:var(--color-warning)">Needs prompt response</strong><?php endif; ?>
-          <div class="booking-meta" style="display:flex;align-items:center;gap:4px;"><?= svgIcon('pin', 14) ?> <?= e($b['address']) ?></div>
-          <?php if ($b['notes']): ?>
-          <div style="margin-top:.5rem;font-size:.85rem;color:var(--text-secondary)">"<?= e($b['notes']) ?>"</div>
-          <?php endif; ?>
-        </div>
-        <span data-status="pending"><?= !empty($b['is_advance_booking']) ? 'Pending Worker Confirmation' : 'Pending' ?></span>
-      </div>
-      <div class="booking-actions">
-        <button type="button" onclick="acceptBooking(<?= $b['id'] ?>, '<?= csrf() ?>')" class="btn btn-secondary btn-sm"><?= svgIcon('checkmark', 16, 'icon-sm') ?> Accept</button>
-        <button type="button" onclick="rescheduleBooking(<?= $b['id'] ?>, '<?= csrf() ?>')" class="btn btn-warning btn-sm" style="color:var(--text-primary);background:rgba(245,158,11,0.2);border-color:rgba(245,158,11,0.5)"><?= svgIcon('calendar', 16, 'icon-sm') ?> Reschedule</button>
-        <button type="button" onclick="declineBooking(<?= $b['id'] ?>, '<?= csrf() ?>', '<?= addslashes(e($b['customer_name'])) ?>')" class="btn btn-danger btn-sm"><?= svgIcon('x-mark', 16, 'icon-sm') ?> Decline</button>
-        <a href="<?= BASE_URL ?>/chat.php?booking_id=<?= $b['id'] ?>" class="btn btn-ghost btn-sm"><?= svgIcon('message', 16, 'icon-sm') ?> Message</a>
-      </div>
-    </div>
-    <?php endforeach; ?>
-  </div>
-  <?php endif; ?>
-</div>
+
 
 <section class="card mb-3" aria-labelledby="upcoming-title">
   <div class="flex-between mb-2">
@@ -458,9 +457,10 @@ window.FIXITPRO_BASE_URL = '<?= BASE_URL ?>';
         <strong><?= date('D, M j · g:i A', strtotime($job['scheduled_at'])) ?> · <?= e($job['cat_name']) ?></strong>
         <div style="font-size:.875rem;color:var(--text-secondary)"><?= e($job['customer_name']) ?> · <?= e($job['address']) ?></div>
       </div>
-      <div style="display:flex;align-items:center;gap:.75rem">
+      <div style="display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;max-width:100%">
         <span data-status="<?= e($job['status']) ?>"><?= e(ucwords(str_replace('_', ' ', $job['status']))) ?></span>
         <a href="<?= BASE_URL ?>/chat.php?booking_id=<?= (int)$job['id'] ?>" class="btn btn-ghost btn-sm">Message</a>
+        <a href="<?= BASE_URL ?>/worker/dashboard.php?booking_id=<?= (int)$job['id'] ?>#activeJobHandoffSection" class="btn btn-ghost btn-sm">Manage job</a>
         <button type="button" onclick="fileComplaint(<?= (int)$job['id'] ?>, '<?= e(addslashes($job['cat_name'])) ?>')" class="btn btn-ghost btn-sm" style="color:var(--color-danger);border:1px solid var(--border);" title="Report Dispute / Customer Issue">
           <?= svgIcon('alert', 12) ?> Dispute
         </button>
@@ -471,97 +471,95 @@ window.FIXITPRO_BASE_URL = '<?= BASE_URL ?>';
   <?php endif; ?>
 </section>
 
-</div><!-- /#idleDashboardWidgets -->
 
+<div id="workerRequestList"><?= renderWorkerRequestList($pendingBookings) ?></div>
+
+<script src="<?= BASE_URL ?>/assets/js/worker_location.js?v=<?= filemtime(__DIR__ . '/../assets/js/worker_location.js') ?>"></script>
 <script>
-// GPS Location Update
-const activeTravelBookingId = <?= $activeTravelBookingId ?>;
-if (navigator.geolocation && (<?= $wp['is_available'] ? 'true' : 'false' ?> || activeTravelBookingId > 0)) {
-  let gpsPollTimer = null;
-  let gpsRequestInFlight = false;
-  let gpsFailures = 0;
-  function sendLocation() {
-    if (gpsRequestInFlight) return;
-    gpsRequestInFlight = true;
-    navigator.geolocation.getCurrentPosition(async pos => {
-      try {
-      const gpsPayload = {
-        lat: pos.coords.latitude,
-        lng: pos.coords.longitude,
-        accuracy: pos.coords.accuracy,
-        timestamp: pos.timestamp,
-        csrf_token: '<?= csrf() ?>'
-      };
-      if (activeTravelBookingId > 0) gpsPayload.booking_id = activeTravelBookingId;
-      const response = await fetch('<?= BASE_URL ?>/api/geofence.php', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(gpsPayload)
-      });
-      const result = await response.json();
-      if (!response.ok || !result.success) throw new Error(result.error || 'Location update failed.');
-      gpsFailures = 0;
-      } catch (error) {
-        gpsFailures++;
-        console.error('Worker GPS update failed:', error);
-      } finally {
-        gpsRequestInFlight = false;
-        scheduleLocationPoll();
-      }
-    }, error => {
-      gpsRequestInFlight = false;
-      gpsFailures++;
-      console.error('Worker GPS unavailable:', error);
-      scheduleLocationPoll();
-    }, { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 });
-  }
-  function scheduleLocationPoll() {
-    if (gpsFailures >= 5) {
-      console.error('Worker GPS updates stopped after repeated failures.');
-      return;
-    }
-    gpsPollTimer = setTimeout(sendLocation, Math.min(<?= LOCATION_POLL_INTERVAL * 1000 ?> * (2 ** gpsFailures), 60000));
-  }
-  sendLocation();
-  window.addEventListener('pagehide', () => {
-    if (gpsPollTimer !== null) clearTimeout(gpsPollTimer);
-  }, { once: true   });
-} else if (!navigator.geolocation) {
-  console.error('This browser does not support GPS location.');
+// Immutable page identity: reloading an ended booking never silently selects another job.
+const selectedJobId = <?= $activeJob ? (int)$activeJob['id'] : 0 ?>;
+if (selectedJobId > 0) {
+  const boundUrl = new URL(window.location.href);
+  boundUrl.searchParams.set('booking_id', String(selectedJobId));
+  history.replaceState(null, '', boundUrl);
 }
-
+window.FixItWorkerGPS = FixItWorkerLocation.start({
+  workerId: <?= (int)$user['id'] ?>,
+  bookingId: <?= $activeTravelBookingId ?>,
+  travelSessionMs: <?= $activeTravelBookingId ? (int)$activeJob['travel_started_at_ms'] : 0 ?>,
+  enabled: <?= json_encode($activeTravelBookingId > 0) ?>,
+  disabledMessage: <?= json_encode($activeJob && in_array($activeJob['status'], ['arrived','in_progress'], true) ? 'Travel location sharing has ended after arrival confirmation.' : 'Location sharing starts only after authorized travel.') ?>,
+  intervalMs: <?= LOCATION_POLL_INTERVAL * 1000 ?>,
+  endpoint: <?= json_encode(BASE_URL . '/api/geofence.php') ?>,
+  csrf: <?= json_encode(csrf()) ?>,
+  maxAccuracy: <?= MAX_ARRIVAL_ACCURACY_METERS ?>,
+  maxAgeMs: 60000,
+  retryElement: document.getElementById('workerGpsRetry'),
+  statusElement: document.getElementById('workerGpsStatus')
+});
 const activeJobId = <?= $activeJob ? (int)$activeJob['id'] : 0 ?>;
 if (activeJobId > 0) {
   let bookingStatusFailures = 0;
   let bookingStatusTimer = null;
+  let bookingStatusController = null, bookingStatusInFlight = false, bookingStatusStopped = false, bookingStatusGeneration = 0;
   const bookingRefreshStatus = document.getElementById('bookingRefreshStatus');
   async function refreshActiveBookingStatus() {
+    if (bookingStatusStopped || bookingStatusInFlight || document.hidden || navigator.onLine === false) return;
+    clearTimeout(bookingStatusTimer);
+    bookingStatusInFlight = true;
+    const generation = bookingStatusGeneration;
+    const request = new AbortController(); bookingStatusController = request;
+    const timeout = setTimeout(() => request.abort(), 12000);
     try {
-      const response = await fetch('<?= BASE_URL ?>/api/booking_status.php?id=' + activeJobId, { cache: 'no-store' });
+      const response = await fetch('<?= BASE_URL ?>/api/booking_status.php?id=' + activeJobId, { cache: 'no-store', signal:request.signal });
+      if (response.status === 401 || response.status === 403) {
+        bookingStatusStopped = true;
+        window.FixItWorkerGPS?.stop('Booking authorization ended. Refresh this selected booking and sign in if needed.');
+        return;
+      }
       const result = await response.json();
+      if (bookingStatusStopped || generation !== bookingStatusGeneration) return;
       if (!response.ok || !result.success) throw new Error(result.error || 'Booking status refresh failed.');
       bookingStatusFailures = 0;
+      if (<?= $activeTravelBookingId ?> > 0 && (!result.tracking_eligible || result.travel_started_at_ms !== <?= $activeTravelBookingId ? (int)$activeJob['travel_started_at_ms'] : 0 ?>)) {
+        window.FixItWorkerGPS?.stop('This travel session ended. Open another booking explicitly to start its location sharing.');
+      }
+      if (result.arrival_request_state !== <?= json_encode($arrivalRequestState) ?>) { window.location.reload(); return; }
+      if (typeof result.travel_can_start === 'boolean' && result.travel_can_start !== <?= json_encode($travelEligibility['can_start']) ?>) {
+        window.location.reload(); return;
+      }
       if (result.status && result.status !== <?= json_encode($activeJob['status'] ?? '') ?>) {
         window.location.reload();
         return;
       }
       if (bookingRefreshStatus) bookingRefreshStatus.textContent = '';
     } catch (error) {
-      bookingStatusFailures++;
+      if (bookingStatusStopped || generation !== bookingStatusGeneration) return;
+      bookingStatusFailures = Math.min(bookingStatusFailures + 1, 6);
       if (bookingRefreshStatus) {
-        bookingRefreshStatus.textContent = bookingStatusFailures >= 5
-          ? 'Booking status refresh stopped after repeated errors. Reload this page to retry.'
-          : 'Could not refresh booking status; retrying.';
+        bookingRefreshStatus.textContent = 'Could not refresh booking status; retrying automatically. Updates may be delayed.';
       }
-    }
-    if (bookingStatusFailures < 5) {
-      bookingStatusTimer = setTimeout(refreshActiveBookingStatus, Math.min(30000 * (2 ** bookingStatusFailures), 60000));
+    } finally {
+      clearTimeout(timeout); bookingStatusInFlight = false; bookingStatusController = null;
+      if (!bookingStatusStopped && generation === bookingStatusGeneration && !document.hidden && navigator.onLine !== false) {
+        bookingStatusTimer = setTimeout(refreshActiveBookingStatus, Math.min(30000 * (2 ** bookingStatusFailures), 60000));
+      }
     }
   }
   bookingStatusTimer = setTimeout(refreshActiveBookingStatus, 30000);
   window.addEventListener('pagehide', () => {
+    bookingStatusStopped = true; bookingStatusGeneration++; bookingStatusController?.abort();
     if (bookingStatusTimer !== null) clearTimeout(bookingStatusTimer);
   }, { once: true });
+  function resumeBookingStatus() {
+    if (bookingStatusStopped) return;
+    bookingStatusGeneration++; clearTimeout(bookingStatusTimer); bookingStatusController?.abort();
+    bookingStatusFailures = 0;
+    if (!document.hidden && navigator.onLine !== false) bookingStatusTimer = setTimeout(refreshActiveBookingStatus, 0);
+  }
+  document.addEventListener('visibilitychange', resumeBookingStatus);
+  window.addEventListener('online', resumeBookingStatus);
+  window.addEventListener('offline', resumeBookingStatus);
 }
 
 // Reschedule Booking
@@ -572,7 +570,7 @@ async function rescheduleBooking(id, csrf) {
         title: 'Propose Reschedule',
         html: `
             <div style="margin-bottom:12px;text-align:left;font-size:0.875rem;color:var(--text-secondary);">
-                Select a standard date and 2-hour appointment slot to propose to the customer:
+                Select a standard start time to propose to the customer. The booking's original selected work duration will be preserved:
             </div>
             <div style="display:flex;flex-direction:column;gap:10px;text-align:left;">
                 <div>
@@ -580,13 +578,13 @@ async function rescheduleBooking(id, csrf) {
                     <input type="date" id="resched-date" class="form-control" min="${minDate}" max="${maxDate}" value="${minDate}">
                 </div>
                 <div>
-                    <label style="font-size:0.75rem;font-weight:600;text-transform:uppercase;color:var(--text-muted);display:block;margin-bottom:4px;">Standard Start Slot (2-Hour Duration)</label>
+                    <label style="font-size:0.75rem;font-weight:600;text-transform:uppercase;color:var(--text-muted);display:block;margin-bottom:4px;">Standard Start Time</label>
                     <select id="resched-slot" class="form-control">
-                        <option value="08:00">08:00 AM – 10:00 AM</option>
-                        <option value="10:00">10:00 AM – 12:00 PM</option>
-                        <option value="13:00">01:00 PM – 03:00 PM</option>
-                        <option value="15:00">03:00 PM – 05:00 PM</option>
-                        <option value="17:00">05:00 PM – 07:00 PM</option>
+                        <option value="08:00">08:00 AM</option>
+                        <option value="10:00">10:00 AM</option>
+                        <option value="13:00">01:00 PM</option>
+                        <option value="15:00">03:00 PM</option>
+                        <option value="17:00">05:00 PM</option>
                     </select>
                 </div>
             </div>
@@ -776,6 +774,6 @@ document.getElementById('toggleAvailabilityForm')?.addEventListener('submit', as
   }
 });
 </script>
-<script src="<?= BASE_URL ?>/assets/js/worker_dashboard.js"></script>
+<script src="<?= BASE_URL ?>/assets/js/worker_dashboard.js?v=<?= filemtime(__DIR__ . '/../assets/js/worker_dashboard.js') ?>"></script>
 
 <?php include __DIR__ . '/../includes/footer.php'; ?>

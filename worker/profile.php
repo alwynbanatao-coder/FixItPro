@@ -3,6 +3,7 @@ require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/upload_helper.php';
 require_once __DIR__ . '/../includes/account_deletion.php';
 require_once __DIR__ . '/../includes/numeric_validation.php';
+require_once __DIR__ . '/../includes/classes/BookingPricing.php';
 requireLogin(ROLE_WORKER);
 $user = getCurrentUser();
 $pdo  = getDB();
@@ -96,6 +97,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $numericError = '';
     try {
         $numeric = validateWorkerNumericFields($_POST);
+        $minimumBilling = BookingPricing::minimumDuration($_POST['minimum_billable_hours'] ?? ($wp['minimum_billable_hours'] ?? 1));
     } catch (InvalidArgumentException $exception) {
         $numericError = $exception->getMessage();
     }
@@ -141,8 +143,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $certifications = trim($_POST['certifications'] ?? '');
 
         $pdo->prepare('UPDATE users SET name=?, phone=?,address=? WHERE id=?')->execute([$name,$phone,$address,$user['id']]);
-        $pdo->prepare('UPDATE worker_profiles SET bio=?,hourly_rate=?,service_radius_km=?,experience_years=?,certifications=?,service_lat=?,service_lng=?,accepts_advance_booking=? WHERE user_id=?')
-          ->execute([$bio,$hourly_rate,$service_radius,$experience_years,$certifications,$serviceLat,$serviceLng,$acceptsAdvance,$user['id']]);
+        $pdo->prepare('UPDATE worker_profiles SET bio=?,hourly_rate=?,minimum_billable_hours=?,service_radius_km=?,experience_years=?,certifications=?,service_lat=?,service_lng=?,accepts_advance_booking=? WHERE user_id=?')
+          ->execute([$bio,$hourly_rate,$minimumBilling,$service_radius,$experience_years,$certifications,$serviceLat,$serviceLng,$acceptsAdvance,$user['id']]);
 
         // Handle password update if provided
         $currentPassword = $_POST['current_password'] ?? '';
@@ -347,7 +349,18 @@ include __DIR__ . '/../includes/header.php';
 
       <div class="form-group">
         <label for="hourly_rate">Hourly Rate (₱)</label>
-        <input id="hourly_rate" type="number" name="hourly_rate" class="form-control" min="0" step="50" value="<?= $wp['hourly_rate']??0 ?>" style="max-width: 200px;">
+        <input id="hourly_rate" type="number" name="hourly_rate" class="form-control" min="0" step="0.01" value="<?= $wp['hourly_rate']??0 ?>" style="max-width: 200px;">
+        <label for="minimum_billable_hours">Minimum billable duration (hours)</label>
+        <input id="minimum_billable_hours" name="minimum_billable_hours" type="number" min="1" max="8" step="0.5" class="form-control" value="<?= e((string)($wp['minimum_billable_hours'] ?? 1)) ?>">
+        <small id="minimumLaborCharge">Minimum labor charge: ₱<?= number_format((float)$wp['hourly_rate'] * (float)($wp['minimum_billable_hours'] ?? 1), 2) ?>. Billing minimum only; actual work duration is recorded separately.</small>
+        <script>
+        document.addEventListener('DOMContentLoaded', () => {
+          const rate = document.getElementById('hourly_rate');
+          const minimum = document.getElementById('minimum_billable_hours');
+          const refresh = () => { document.getElementById('minimumLaborCharge').textContent = 'Minimum labor charge: ₱' + (Math.round(Math.round((Number(rate.value)||0) * 100) * (Number(minimum.value)||1)) / 100).toFixed(2) + '. Billing minimum only; actual work duration is recorded separately.'; };
+          rate.addEventListener('input', refresh); minimum.addEventListener('input', refresh);
+        });
+        </script>
         <?php if (!$user['is_verified']): ?><small class="form-text">Unverified workers must stay within the suggested rate range for their selected category. Verified workers can set their own rate.</small><?php else: ?><small class="form-text">Your verified status allows you to set a free-form hourly rate.</small><?php endif; ?>
       </div>
 

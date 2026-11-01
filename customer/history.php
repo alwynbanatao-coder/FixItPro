@@ -178,10 +178,11 @@ include __DIR__ . '/../includes/header.php';
             <span class="badge" style="background:rgba(245,158,11,0.15);color:#D97706;border:1px solid rgba(245,158,11,0.4);font-size:0.75rem;padding:3px 6px;">Pending Admin Review</span>
             <small style="display:block;color:var(--text-muted);font-size:0.7rem;margin-top:2px;">Overtime confirmation in progress</small>
           <?php else: ?>
-            <?= $b['total_price'] ? '₱' . number_format($b['total_price'], 2) : '—' ?>
+            <?= $b['total_price'] !== null ? '₱' . number_format($b['total_price'], 2) : ($b['estimated_labor_cost'] !== null ? 'Est. ₱' . number_format($b['estimated_labor_cost'], 2) : '—') ?>
           <?php endif; ?>
         </td>
         <td data-label="Actions">
+          <?php if ($b['estimated_duration_hours'] !== null): ?><small>Estimated work: <?= (int)$b['estimated_duration_hours'] ?> hrs</small><?php endif; ?>
           <div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap">
             <?php if (!empty($bookingActivity[$b['id']])): ?>
             <details>

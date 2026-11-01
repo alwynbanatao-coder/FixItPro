@@ -11,7 +11,7 @@ $categories = $pdo->query('SELECT * FROM categories WHERE is_active=1')->fetchAl
 $stmt = $pdo->prepare("
     SELECT b.*, c.name AS cat_name, c.icon AS cat_icon,
            u.name AS worker_name, u.phone AS worker_phone,
-           wp.avg_rating, wp.hourly_rate
+           wp.avg_rating, b.hourly_rate_snapshot AS hourly_rate
     FROM bookings b
     JOIN categories c ON b.category_id = c.id
     JOIN users u ON b.worker_id = u.id
@@ -54,6 +54,7 @@ include __DIR__ . '/../includes/header.php';
       <div style="font-size:2rem;color:var(--color-primary);display:inline-flex;align-items:center;"><?= getCategoryIconSvg($activeBooking['cat_icon'] ?? $activeBooking['cat_name'], 32) ?></div>
       <div>
         <h4 style="color:var(--color-secondary);margin-bottom:0.25rem;">Active: <?= e($activeBooking['cat_name']) ?></h4>
+        <?php if ($activeBooking['estimated_duration_hours'] !== null): ?><p>Estimated work: <?= (int)$activeBooking['estimated_duration_hours'] ?> hours · Est. ₱<?= number_format((float)$activeBooking['estimated_labor_cost'], 2) ?></p><?php endif; ?>
         <p style="font-size:.875rem;margin:0;">Worker: <a href="<?= BASE_URL ?>/customer/worker_profile.php?id=<?= $activeBooking['worker_id'] ?>" style="font-weight:600; text-decoration:none; color:var(--text-primary);" onmouseover="this.style.textDecoration='underline'" onmouseout="this.style.textDecoration='none'"><?= e($activeBooking['worker_name']) ?></a>
           · Status: <span data-status="<?= $activeBooking['status'] ?>"><?= ucwords(str_replace('_', ' ', $activeBooking['status'])) ?></span>
         </p>

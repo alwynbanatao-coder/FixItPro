@@ -1,5 +1,7 @@
 <?php
 require_once __DIR__ . '/../includes/auth.php';
+require_once __DIR__ . '/../includes/classes/ActiveJobPolicy.php';
+require_once __DIR__ . '/../includes/classes/ArrivalPolicy.php';
 
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store, private');
@@ -20,14 +22,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     }
 
     $pdo = getDB();
+    $otherActive = ActiveJobPolicy::sql('other_booking');
     $stmt = $pdo->prepare("
         SELECT b.id, b.customer_id, b.worker_id, b.status, b.travel_started_at, b.travel_started_at_ms,
                b.proposed_time, cu.is_active AS customer_active, wu.is_active AS worker_active,
-               wp.is_available AS worker_online
+               wp.is_available AS worker_online, wu.is_verified AS worker_verified, wu.email_verified_at,
+               wl.booking_id AS fix_booking_id, wl.lat AS fix_lat, wl.lng AS fix_lng, wl.accuracy_m,
+               wl.fix_timestamp_ms, UNIX_TIMESTAMP(wl.updated_at) AS received_at_seconds,
+               EXISTS(SELECT 1 FROM bookings other_booking WHERE other_booking.worker_id=b.worker_id AND other_booking.id<>b.id AND $otherActive) AS other_active
         FROM bookings b
         JOIN users cu ON cu.id=b.customer_id
         JOIN users wu ON wu.id=b.worker_id
         JOIN worker_profiles wp ON wp.user_id=b.worker_id
+        LEFT JOIN worker_locations wl ON wl.worker_id=b.worker_id AND wl.booking_id=b.id
         WHERE b.id=?
     ");
     $stmt->execute([(int)$bookingId]);
@@ -48,38 +55,48 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         echo json_encode(['success' => true, 'state' => 'tracking_ended']);
         exit;
     }
+    if ((bool)$booking['other_active'] || !(bool)$booking['worker_verified'] || empty($booking['email_verified_at'])) {
+        echo json_encode(['success'=>true, 'state'=>'stale', 'label'=>'Location unavailable. The travel session needs review.']);
+        exit;
+    }
 
-    $locationStmt = $pdo->prepare("
-        SELECT wl.lat, wl.lng, wl.accuracy_m, wl.fix_timestamp_ms, wl.updated_at
-        FROM worker_locations wl
-        WHERE wl.worker_id=? AND wl.updated_at >= ? AND wl.fix_timestamp_ms >= ?
-    ");
-    $locationStmt->execute([(int)$booking['worker_id'], $booking['travel_started_at'], (int)$booking['travel_started_at_ms']]);
-    $location = $locationStmt->fetch();
-    if (!$location) {
+    // Booking state, current account state, occupancy and GPS provenance came from one snapshot.
+    if ($booking['fix_booking_id'] === null || (int)$booking['fix_timestamp_ms'] < (int)$booking['travel_started_at_ms']
+        || (int)$booking['received_at_seconds'] < intdiv((int)$booking['travel_started_at_ms'], 1000)) {
         echo json_encode(['success' => true, 'state' => 'waiting_for_location']);
         exit;
     }
 
     $nowMs = (int)round(microtime(true) * 1000);
-    $serverFresh = strtotime($location['updated_at']) >= time() - 60;
-    $fixFresh = $location['fix_timestamp_ms'] !== null
-        && (int)$location['fix_timestamp_ms'] <= $nowMs
-        && $nowMs - (int)$location['fix_timestamp_ms'] <= 60000;
+    $receivedMs = (int)$booking['received_at_seconds'] * 1000;
+    $serverFresh = $receivedMs <= $nowMs && $nowMs - $receivedMs <= 60000;
+    $fixFresh = $booking['fix_timestamp_ms'] !== null
+        && (int)$booking['fix_timestamp_ms'] <= $nowMs
+        && $nowMs - (int)$booking['fix_timestamp_ms'] <= 60000;
     $maxAccuracy = defined('MAX_ARRIVAL_ACCURACY_METERS') ? (float)MAX_ARRIVAL_ACCURACY_METERS : 50.0;
-    $accuracyValid = $location['accuracy_m'] !== null
-        && (float)$location['accuracy_m'] > 0
-        && (float)$location['accuracy_m'] <= $maxAccuracy;
+    $accuracyValid = $booking['accuracy_m'] !== null && is_finite((float)$booking['accuracy_m'])
+        && (float)$booking['accuracy_m'] > 0 && (float)$booking['accuracy_m'] <= $maxAccuracy;
+    $updatedAt = gmdate(DATE_ATOM, (int)$booking['received_at_seconds']);
+    if (!$serverFresh || !$fixFresh || !$accuracyValid || !ArrivalPolicy::coordinates($booking['fix_lat'], $booking['fix_lng'])) {
+        echo json_encode(['success'=>true, 'state'=>'stale', 'updated_at'=>$updatedAt, 'server_time_ms'=>$nowMs, 'worker_online'=>(bool)$booking['worker_online'], 'label'=>'Fresh location unavailable: the update is outdated or inaccurate. Waiting for a fresh update.']);
+        exit;
+    }
 
     echo json_encode([
         'success' => true,
-        'state' => ($serverFresh && $fixFresh && $accuracyValid && (bool)$booking['worker_online']) ? 'live' : 'stale',
-        'lat' => (float)$location['lat'],
-        'lng' => (float)$location['lng'],
-        'accuracy_m' => $location['accuracy_m'] === null ? null : (float)$location['accuracy_m'],
-        'updated_at' => $location['updated_at'],
+        'state' => 'live',
+        'booking_id' => (int)$booking['id'],
+        'travel_started_at_ms' => (int)$booking['travel_started_at_ms'],
+        'lat' => (float)$booking['fix_lat'],
+        'lng' => (float)$booking['fix_lng'],
+        'accuracy_m' => (float)$booking['accuracy_m'],
+        'updated_at' => $updatedAt,
+        'server_time_ms' => $nowMs,
+        'received_at_ms' => $receivedMs,
+        'fix_timestamp_ms' => (int)$booking['fix_timestamp_ms'],
+        'valid_until_ms' => min($receivedMs, (int)$booking['fix_timestamp_ms']) + 60000,
         'worker_online' => (bool)$booking['worker_online'],
-        'label' => ($serverFresh && $fixFresh && $accuracyValid && (bool)$booking['worker_online']) ? 'Live' : 'Last known location',
+        'label' => 'Live',
     ]);
     exit;
 }
@@ -161,6 +178,18 @@ if (isset($body['booking_id'])) {
 
 $pdo = getDB();
 $workerId = (int)$user['id'];
+if ($bookingId <= 0) {
+    http_response_code(422);
+    echo json_encode(['success'=>false, 'stop_tracking'=>true, 'error'=>'Location sharing requires an authorized booking travel session. Online availability does not start GPS tracking.']);
+    exit;
+}
+$sessionMs = $body['travel_started_at_ms'] ?? null;
+if ($bookingId > 0 && ((!is_int($sessionMs) && !(is_string($sessionMs) && ctype_digit($sessionMs))) || (int)$sessionMs <= 0)) {
+    http_response_code(422);
+    echo json_encode(['success'=>false, 'stop_tracking'=>true, 'error'=>'Refresh this booking before sending location updates. A valid travel session is required.']);
+    exit;
+}
+$stopTracking = false;
 try {
     $pdo->beginTransaction();
     $profileLock = $pdo->prepare('SELECT is_available FROM worker_profiles WHERE user_id=? FOR UPDATE');
@@ -171,12 +200,21 @@ try {
     }
     $booking = null;
     if ($bookingId > 0) {
-        $bookingStmt = $pdo->prepare('SELECT id, status, travel_started_at, proposed_time, lat, lng FROM bookings WHERE id=? AND worker_id=? FOR UPDATE');
+        $bookingStmt = $pdo->prepare('SELECT id, status, travel_started_at, travel_started_at_ms, proposed_time, lat, lng FROM bookings WHERE id=? AND worker_id=? FOR UPDATE');
         $bookingStmt->execute([$bookingId, $workerId]);
         $booking = $bookingStmt->fetch() ?: null;
-        if (!$booking || $booking['status'] !== 'accepted' || empty($booking['travel_started_at']) || !empty($booking['proposed_time'])) {
+        if (!$booking || $booking['status'] !== 'accepted' || empty($booking['travel_started_at']) || empty($booking['travel_started_at_ms']) || !empty($booking['proposed_time']) || (int)$sessionMs !== (int)$booking['travel_started_at_ms'] || $fixTimestampMs < (int)$booking['travel_started_at_ms']) {
+            $stopTracking = true;
             throw new RuntimeException('This booking is no longer eligible for travel tracking.');
         }
+    }
+    $account = $pdo->prepare("SELECT id FROM users WHERE id=? AND role='worker' AND is_active=1 AND is_verified=1 AND email_verified_at IS NOT NULL LOCK IN SHARE MODE");
+    $account->execute([$workerId]);
+    if (!$account->fetchColumn()) { $stopTracking = true; throw new DomainException('An active, approved worker account is required for location updates.'); }
+    $sessions = ActiveJobPolicy::sessions($pdo, $workerId, true);
+    if (($booking !== null && !ActiveJobPolicy::canTrack($booking, $sessions)) || ($booking === null && count($sessions) > 0)) {
+        $stopTracking = true;
+        throw new DomainException('Another job is active or this travel session ended. Open the active booking explicitly to share its location.');
     }
     if (!(bool)$available && $booking === null) {
         throw new RuntimeException('Go online before sending live GPS updates.');
@@ -188,12 +226,15 @@ try {
     if ($previousFix !== false && $previousFix !== null && $fixTimestampMs <= (int)$previousFix) {
         throw new DomainException('This GPS fix is older than the last received fix. Wait for a new location update.');
     }
+    if ((int)floor(microtime(true) * 1000) - $fixTimestampMs > 60000) {
+        throw new DomainException('The GPS fix became stale while waiting. Capture a fresh location and retry.');
+    }
 
     $pdo->prepare("
-        INSERT INTO worker_locations (worker_id,lat,lng,accuracy_m,fix_timestamp_ms)
-        VALUES (?,?,?,?,?)
-        ON DUPLICATE KEY UPDATE lat=VALUES(lat),lng=VALUES(lng),accuracy_m=VALUES(accuracy_m),fix_timestamp_ms=VALUES(fix_timestamp_ms),updated_at=NOW()
-    ")->execute([$workerId, $lat, $lng, $accuracy, $fixTimestampMs]);
+        INSERT INTO worker_locations (worker_id,booking_id,lat,lng,accuracy_m,fix_timestamp_ms)
+        VALUES (?,?,?,?,?,?)
+        ON DUPLICATE KEY UPDATE booking_id=VALUES(booking_id),lat=VALUES(lat),lng=VALUES(lng),accuracy_m=VALUES(accuracy_m),fix_timestamp_ms=VALUES(fix_timestamp_ms),updated_at=NOW()
+    ")->execute([$workerId, $bookingId ?: null, $lat, $lng, $accuracy, $fixTimestampMs]);
     $pdo->prepare('UPDATE worker_profiles SET lat=?,lng=? WHERE user_id=?')->execute([$lat, $lng, $workerId]);
 
     $pdo->commit();
@@ -203,7 +244,7 @@ try {
         $pdo->rollBack();
     }
     http_response_code(409);
-    echo json_encode(['success' => false, 'error' => $exception->getMessage()]);
+    echo json_encode(['success' => false, 'stop_tracking'=>$stopTracking, 'error' => $exception->getMessage()]);
 } catch (PDOException $exception) {
     if ($pdo->inTransaction()) {
         $pdo->rollBack();
@@ -222,7 +263,7 @@ try {
         $pdo->rollBack();
     }
     http_response_code(409);
-    echo json_encode(['success' => false, 'error' => $exception->getMessage()]);
+    echo json_encode(['success' => false, 'stop_tracking'=>$stopTracking, 'error' => $exception->getMessage()]);
 } catch (Exception $exception) {
     if ($pdo->inTransaction()) {
         $pdo->rollBack();

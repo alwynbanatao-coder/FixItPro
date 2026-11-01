@@ -50,7 +50,7 @@ if (!$booking) {
 $allowedActions = match($role) {
     ROLE_CUSTOMER => ['cancel','accept_reschedule','reject_reschedule','approve_manual_arrival','reject_manual_arrival'],
     ROLE_WORKER   => ['accept','decline','cancel','start_travel','mark_arrived','request_manual_arrival','start','complete','reschedule'],
-    ROLE_ADMIN    => ['cancel','complete','approve_manual_arrival'],
+    ROLE_ADMIN    => ['cancel','complete','approve_manual_arrival','reject_manual_arrival'],
     default       => [],
 };
 
@@ -130,8 +130,13 @@ try {
             flash('success', 'Booking status updated to: ' . ucwords(str_replace('_', ' ', $newStatus)));
         }
     }
-} catch (Exception $e) {
-    flash('error', $e->getMessage());
+} catch (Throwable $e) {
+    if (!$e instanceof Exception || (in_array($action, ['accept','start_travel','mark_arrived','request_manual_arrival','approve_manual_arrival','reject_manual_arrival','start'], true) && !$e instanceof DomainException)) {
+        error_log('Booking action failed: ' . $e->getMessage());
+        flash('error', 'Could not update this booking. Please refresh and try again.');
+    } else {
+        flash('error', $e->getMessage());
+    }
 }
 
 // Redirect back
@@ -141,9 +146,7 @@ if ($redirectTarget && (str_starts_with($redirectTarget, '/') || str_starts_with
 }
 
 match($role) {
-    ROLE_WORKER   => in_array($action, ['start_travel', 'mark_arrived', 'request_manual_arrival', 'start'], true)
-        ? redirect('/worker/dashboard.php#active-job')
-        : redirect('/worker/dashboard.php'),
+    ROLE_WORKER   => redirect('/worker/dashboard.php?booking_id=' . $bookingId . '#activeJobHandoffSection'),
     ROLE_CUSTOMER => redirect('/customer/history.php'),
     default       => redirect('/admin/bookings.php'),
 };

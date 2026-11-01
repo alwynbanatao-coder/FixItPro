@@ -150,7 +150,7 @@ if ((int)$dailyStmt->fetchColumn() >= 3) {
 $stmt = $pdo->prepare('
     SELECT b.id, b.customer_id, b.worker_id, b.status, b.scheduled_at, b.address, b.lat, b.lng,
            b.arrival_method, b.arrival_verified_at, b.arrival_lat, b.arrival_lng,
-           b.arrival_accuracy_m, b.arrival_distance_m
+           b.arrival_accuracy_m, b.arrival_distance_m, b.travel_started_at, b.travel_started_at_ms
     FROM bookings b 
     WHERE b.id = ?
 ');

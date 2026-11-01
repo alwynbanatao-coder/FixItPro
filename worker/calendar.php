@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/../includes/auth.php';
+require_once __DIR__ . '/../includes/classes/BookingPricing.php';
 requireLogin(ROLE_WORKER);
 $user = getCurrentUser();
 $pdo  = getDB();
@@ -62,7 +63,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 
       $pendingExpiryHours = defined('BOOKING_REQUEST_EXPIRY_HOURS') ? BOOKING_REQUEST_EXPIRY_HOURS : 24;
       $futureBkStmt = $pdo->prepare("
-        SELECT id, scheduled_at FROM bookings
+        SELECT id, scheduled_at, estimated_duration_hours FROM bookings
         WHERE worker_id = ?
           AND scheduled_at >= NOW()
           AND (
@@ -75,13 +76,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
       ");
       $futureBkStmt->execute([(int)$user['id'], $pendingExpiryHours]);
       $futureBookings = $futureBkStmt->fetchAll();
-      $durationMinutes = defined('BOOKING_ESTIMATED_DURATION_MINUTES') ? BOOKING_ESTIMATED_DURATION_MINUTES : 120;
 
       foreach ($futureBookings as $fb) {
         $fbTs = strtotime($fb['scheduled_at']);
         $day = (int)date('w', $fbTs);
         $fbStart = date('H:i', $fbTs);
-        $fbEnd = date('H:i', $fbTs + ($durationMinutes * 60));
+        $fbEnd = date('H:i', $fbTs + (int)(BookingPricing::reservationHours($fb) * 3600));
 
         if (!in_array($day, $workingDays, true)) {
           throw new DomainException("Cannot update weekly hours: You have an active booking on " . date('M d, Y', $fbTs) . " (" . date('g:i A', $fbTs) . ") on a day being marked non-working. Please resolve or reschedule this appointment first.");
@@ -89,7 +89,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 
         $newStart = (string)($startTimes[$day] ?? '08:00');
         $newEnd = (string)($endTimes[$day] ?? '18:00');
-        if ($fbStart < $newStart || $fbEnd > $newEnd) {
+        if ($fbStart < $newStart || $fbTs + (int)(BookingPricing::reservationHours($fb) * 3600) > strtotime(date('Y-m-d', $fbTs) . ' ' . $newEnd . ':00')) {
           throw new DomainException("Cannot update weekly hours: Your active appointment on " . date('M d, Y', $fbTs) . " (" . date('g:i A', $fbTs) . ") falls outside your proposed working hours ({$newStart} - {$newEnd}). Please resolve or reschedule this appointment first.");
         }
       }
@@ -121,7 +121,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 
 // ── Fetch bookings for calendar ─────────────────────────────
 $stmt = $pdo->prepare("
-    SELECT b.id, b.scheduled_at, b.status, c.name AS cat_name, u.name AS customer_name
+    SELECT b.id, b.scheduled_at, b.estimated_duration_hours, b.status, c.name AS cat_name, u.name AS customer_name
     FROM bookings b
     JOIN categories c ON b.category_id = c.id
     JOIN users u ON b.customer_id = u.id
@@ -144,6 +144,7 @@ foreach ($bookings as $b) {
         'id'    => $b['id'],
         'title' => $b['cat_name'] . ' — ' . $b['customer_name'],
         'start' => date('Y-m-d\TH:i:s', strtotime($b['scheduled_at'])),
+        'end' => date('Y-m-d\TH:i:s', strtotime($b['scheduled_at']) + (int)(BookingPricing::reservationHours($b) * 3600)),
         'color' => $color,
         'url'   => BASE_URL . '/worker/dashboard.php',
     ];

@@ -24,7 +24,7 @@ $userRole = $_SESSION['user_role'] ?? 'guest';
 $service = new BookingService($pdo, (int)$userId, (string)$userRole);
 
 try {
-    $result = $service->getAvailableSlots($workerId, $date);
+    $result = $service->getAvailableSlots($workerId, $date, $_GET['duration_hours'] ?? 2);
     http_response_code(200);
     echo json_encode(array_merge(['success' => true], $result));
 } catch (InvalidArgumentException $e) {

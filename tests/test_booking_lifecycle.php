@@ -116,10 +116,11 @@ try {
 
     $travelStatus = $workerBs->startTravel($bId2);
     assert($travelStatus === 'en_route', "Travel must start explicitly before arrival tracking");
-    $arrivedStatus = $workerBs->arrived($bRow2);
-    assert($arrivedStatus === 'arrived', "Worker must be able to explicitly report arrival");
+    require_once __DIR__ . '/arrival_fixture.php';
+    $arrivedStatus = confirmSyntheticArrival($pdo, $workerBs, $bId2);
+    assert($arrivedStatus === 'arrived', "Customer must independently confirm arrival");
     $bRow2 = $pdo->query("SELECT * FROM bookings WHERE id = $bId2")->fetch();
-    assert($bRow2['arrival_method'] === 'manual' && !empty($bRow2['arrival_verified_at']), "Worker-reported arrival must record server time without being labeled GPS-verified");
+    assert($bRow2['arrival_method'] === 'manual' && !empty($bRow2['arrival_verified_at']), "Customer-confirmed arrival must record server time without being labeled GPS-verified");
 
     $startStatus = $workerBs->start($bRow2);
     assert($startStatus === 'in_progress', "Status must be in_progress");
@@ -153,6 +154,9 @@ try {
 
     // ── TEST 6: Double Booking & Concurrency Conflict Check ───────
     echo "=== 6. Testing Double Booking & Concurrency Conflict Check ===\n";
+    $conflictAt = date('Y-m-d 10:00:00', strtotime('+4 days'));
+    $customerBs->createBooking($custId, $workerId, $catId, $conflictAt,
+        'Synthetic active reservation for overlap check', 'Synthetic service address', 10.6765, 122.9509);
     $threwConflict = false;
     try {
         // Try creating an overlapping booking at the same slot
@@ -160,7 +164,7 @@ try {
             $custId,
             $workerId,
             $catId,
-            $scheduledAt2,
+            $conflictAt,
             "Duplicate job booking conflict test",
             "123 Lacson St, Barangay 1, Bacolod City",
             10.6765,
@@ -169,6 +173,7 @@ try {
     } catch (Exception $e) {
         $threwConflict = true;
     }
+    assert($threwConflict, 'Overlapping active booking must be rejected.');
     echo "PASS: Double booking conflict check verified.\n\n";
 
     echo "====================================================\n";

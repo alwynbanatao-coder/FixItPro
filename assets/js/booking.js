@@ -1,11 +1,12 @@
 // ── FixItPro Customer Booking JavaScript ──────────────────────────
-// Refactored for standardized FixItToast UX and robust map/DSS integration.
+// Refactored for standardized bookingToast UX and robust map/DSS integration.
 // PHP-injected config is expected on window.BOOKING_CONFIG:
 //   { baseUrl, categories, preselectedWorker, preselectedCategory, bacolodPolygon, customerLat, customerLng, svgIcons }
 
 // ── Fallback Toast Notification Adapter ─────────────────────────
-const FixItToast = window.FixItToast || {
+const bookingToast = window.FixItToast || {
     show(opts = {}) {
+        if (window.FixItToast) return window.FixItToast.show(opts);
         const msg = opts.message || opts.text || (typeof opts === 'string' ? opts : '');
         const title = opts.title || '';
         const type = opts.type || 'warning';
@@ -14,7 +15,7 @@ const FixItToast = window.FixItToast || {
         } else if (typeof SwalToast !== 'undefined') {
             SwalToast.fire({ icon: type === 'danger' ? 'error' : type, title: (title ? title + ': ' : '') + msg });
         } else {
-            console.warn('[FixItToast]', title, msg);
+            console.warn('[bookingToast]', title, msg);
         }
     },
     warning(title, message, duration = 4500) {
@@ -300,14 +301,14 @@ function clearSlotSelection() {
 function selectWorker(workerObj) {
     const service = updateSelectedServiceSummary();
     if (!service) {
-        FixItToast.warning('Select a Service', 'Please choose a service from the filter above before selecting a worker.');
+        bookingToast.warning('Select a Service', 'Please choose a service from the filter above before selecting a worker.');
         const catFilter = document.getElementById('filterCategory');
         if (catFilter) catFilter.focus();
         return;
     }
     const offeredServiceIds = (workerObj.all_skills || []).map(skill => Number(skill.id));
     if (offeredServiceIds.length > 0 && !offeredServiceIds.includes(Number(service.id))) {
-        FixItToast.warning('Service Unavailable', `This worker does not offer ${service.name}. Please choose another worker or service.`);
+        bookingToast.warning('Service Unavailable', `This worker does not offer ${service.name}. Please choose another worker or service.`);
         return;
     }
 
@@ -366,6 +367,8 @@ function updateStep2WorkerUI(worker) {
 
     const termsRate = document.getElementById('termsHourlyRate');
     if (termsRate) termsRate.textContent = `₱${Number(worker.hourly_rate || 0).toFixed(2)} / hour`;
+    const termsMinimum = document.getElementById('termsMinimumHours');
+    if (termsMinimum) termsMinimum.textContent = Number(worker.minimum_billable_hours ?? 1).toFixed(1);
 
     updateSelectedServiceSummary();
 }
@@ -375,7 +378,7 @@ function validateStep1AndProceed(showAlert = true) {
     const worker = getSelectedWorker();
     if (!worker) {
         if (showAlert) {
-            FixItToast.warning('Worker Required', 'Please select an eligible worker first.');
+            bookingToast.warning('Worker Required', 'Please select an eligible worker first.');
         }
         return false;
     }
@@ -397,7 +400,7 @@ function handleJobPhotoSelected(input) {
 
     // Validate size (max 5MB)
     if (file.size > 5 * 1024 * 1024) {
-        FixItToast.warning('File Too Large', 'The selected photo exceeds the 5MB file size limit. Please choose a smaller photo.');
+        bookingToast.warning('File Too Large', 'The selected photo exceeds the 5MB file size limit. Please choose a smaller photo.');
         input.value = '';
         return;
     }
@@ -405,7 +408,7 @@ function handleJobPhotoSelected(input) {
     // Validate type
     const validTypes = ['image/jpeg', 'image/png', 'image/webp'];
     if (!validTypes.includes(file.type)) {
-        FixItToast.warning('Invalid Format', 'Invalid image format. Only JPG, PNG, and WebP photos are supported.');
+        bookingToast.warning('Invalid Format', 'Invalid image format. Only JPG, PNG, and WebP photos are supported.');
         input.value = '';
         return;
     }
@@ -496,7 +499,7 @@ function validateStep2(showAlert = true) {
     const worker = getSelectedWorker();
     if (!worker) {
         if (showAlert) {
-            FixItToast.warning('Worker Required', 'Please select a worker first.');
+            bookingToast.warning('Worker Required', 'Please select a worker first.');
             goToStep(1);
         }
         return false;
@@ -505,7 +508,7 @@ function validateStep2(showAlert = true) {
     const service = getSelectedService();
     if (!service) {
         if (showAlert) {
-            FixItToast.warning('Service Required', 'Please choose a service for your booking.');
+            bookingToast.warning('Service Required', 'Please choose a service for your booking.');
             goToStep(1);
         }
         return false;
@@ -518,7 +521,7 @@ function validateStep2(showAlert = true) {
 
     if (desc.length < 5) {
         if (showAlert) {
-            FixItToast.warning('Job Description Required', 'Please provide a detailed job description (at least 5 characters) so the worker can prepare appropriate tools.');
+            bookingToast.warning('Job Description Required', 'Please provide a detailed job description (at least 5 characters) so the worker can prepare appropriate tools.');
             document.getElementById('inputJobDescription')?.focus();
         }
         return false;
@@ -531,7 +534,7 @@ function validateStep2(showAlert = true) {
     const currentScheduled = (document.getElementById('inputScheduledAt')?.value || '').trim();
     if (!currentScheduled) {
         if (showAlert) {
-            FixItToast.warning('Select Your Appointment', 'Please choose a preferred date and time slot in Step 1.');
+            bookingToast.warning('Select Your Appointment', 'Please choose a preferred date and time slot in Step 1.');
             goToStep(1);
         }
         return false;
@@ -541,7 +544,7 @@ function validateStep2(showAlert = true) {
     const schedDate = new Date(currentScheduled.replace(' ', 'T'));
     if (slotInput !== 'immediate' && (isNaN(schedDate.getTime()) || schedDate.getTime() < (Date.now() - 300000))) {
         if (showAlert) {
-            FixItToast.warning('Invalid Appointment Time', 'The selected appointment time is in the past. Please choose a future time slot in Step 1.');
+            bookingToast.warning('Invalid Appointment Time', 'The selected appointment time is in the past. Please choose a future time slot in Step 1.');
             goToStep(1);
         }
         return false;
@@ -549,7 +552,7 @@ function validateStep2(showAlert = true) {
 
     if (!street || !brgy) {
         if (showAlert) {
-            FixItToast.warning('Address Incomplete', 'Please provide your street address and select a Bacolod City barangay.');
+            bookingToast.warning('Address Incomplete', 'Please provide your street address and select a Bacolod City barangay.');
             if (!street) document.getElementById('inputStreet')?.focus();
             else document.getElementById('inputBarangay')?.focus();
         }
@@ -652,9 +655,14 @@ function updateCostBreakdown() {
     const hourlyRate = worker ? Number(worker.hourly_rate || 0) : 0;
     const durationSelect = document.getElementById('estimatedDurationSelect');
     const duration = durationSelect ? Number(durationSelect.value || 2) : 2;
-    const minHours = 2.0;
-    const minCharge = hourlyRate * minHours;
-    const laborCost = Math.max(hourlyRate * duration, minCharge);
+    const minHours = Number(worker?.minimum_billable_hours ?? 1);
+    const termsMinimum = document.getElementById('termsMinimumHours');
+    if (termsMinimum) termsMinimum.textContent = minHours.toFixed(1);
+    const termsRate = document.getElementById('termsHourlyRate');
+    if (termsRate) termsRate.textContent = `₱${hourlyRate.toFixed(2)} / hour`;
+    const rateCents = Math.round(hourlyRate * 100);
+    const minCharge = Math.round(rateCents * minHours) / 100;
+    const laborCost = Math.round(rateCents * Math.max(duration, minHours)) / 100;
 
     const costWorkerRate = document.getElementById('costWorkerRate');
     if (costWorkerRate) costWorkerRate.textContent = `₱${hourlyRate.toFixed(2)} / hr`;
@@ -674,6 +682,7 @@ function updateCostBreakdown() {
 
     const calcMinTag = document.getElementById('calcMinTag');
     if (calcMinTag) {
+        calcMinTag.textContent = `${minHours} hr Minimum Applied`;
         calcMinTag.style.display = (duration < minHours) ? 'inline-block' : 'none';
     }
 
@@ -691,7 +700,7 @@ function showStep2Error(msg) {
         alertBox.style.display = 'block';
         alertBox.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'center' });
     }
-    FixItToast.warning('Select Your Appointment', msg);
+    bookingToast.warning('Select Your Appointment', msg);
 }
 
 // ── Booking Form Submission Handler ──────────────────────────────
@@ -775,7 +784,7 @@ function initBookingMap() {
             const lat = e.latlng.lat;
             const lng = e.latlng.lng;
             if (!isWithinBacolodPolygon(lat, lng, bacolodPolygon)) {
-                FixItToast.warning('Outside Service Zone', 'The clicked location is outside the Bacolod City service boundary. FixItPro services are only available within Bacolod City.');
+                bookingToast.warning('Outside Service Zone', 'The clicked location is outside the Bacolod City service boundary. FixItPro services are only available within Bacolod City.');
                 return;
             }
             setCustomerLocation(lat, lng);
@@ -816,26 +825,25 @@ function initBookingMap() {
 
 function locateCustomerGps() {
     if (!navigator.geolocation) {
-        FixItToast.warning('Geolocation Unavailable', 'Geolocation is not supported by your browser.');
+        bookingToast.warning('Geolocation Unavailable', 'Geolocation is not supported by your browser.');
         return;
     }
-    FixItToast.info('Locating', 'Fetching current GPS location...');
+    bookingToast.info('Locating', 'Fetching current GPS location...');
     navigator.geolocation.getCurrentPosition(
         function (pos) {
             const lat = pos.coords.latitude;
             const lng = pos.coords.longitude;
             if (!isWithinBacolodPolygon(lat, lng)) {
-                FixItToast.warning('Outside Bacolod', 'Your current location is outside Bacolod City service zone. Showing Bacolod City center.');
-                setCustomerLocation(BACOLOD_LAT, BACOLOD_LNG);
+                bookingToast.warning('Outside Bacolod', 'Your current location is outside Bacolod City service zone. Showing Bacolod City center.');
                 if (map) map.setView([BACOLOD_LAT, BACOLOD_LNG], 14);
                 return;
             }
             setCustomerLocation(lat, lng);
             if (map) map.setView([lat, lng], 15);
-            FixItToast.success('Location Found', 'Pinned your location in Bacolod City.');
+            bookingToast.success('Location Found', 'Pinned your location in Bacolod City.');
         },
         function (err) {
-            FixItToast.warning('Location Notice', 'Could not obtain GPS coordinates. Please click on the map to pin your location.');
+            bookingToast.warning('Location Notice', 'Could not obtain GPS coordinates. Please click on the map to pin your location.');
         },
         { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 }
     );
@@ -940,6 +948,10 @@ function debounceReverseGeocode(lat, lng, baseUrl) {
 }
 
 function setCustomerLocation(lat, lng) {
+    if (lat !== customerLat || lng !== customerLng) {
+        const confirmation = document.querySelector('input[name="destination_confirmed"]');
+        if (confirmation) confirmation.checked = false;
+    }
     customerLat = lat;
     customerLng = lng;
     hasCustomCustomerPin = true;
@@ -971,7 +983,7 @@ function setCustomerLocation(lat, lng) {
         customerMarker.on('dragend', function (e) {
             const p = e.target.getLatLng();
             if (!isWithinBacolodPolygon(p.lat, p.lng)) {
-                FixItToast.warning('Outside Service Zone', 'The dragged location is outside the Bacolod City service boundary. FixItPro services are only available within Bacolod City.');
+                bookingToast.warning('Outside Service Zone', 'The dragged location is outside the Bacolod City service boundary. FixItPro services are only available within Bacolod City.');
                 customerMarker.setLatLng([customerLat, customerLng]);
                 return;
             }
@@ -1030,6 +1042,7 @@ function getSelectedScheduleDatetime() {
     const dateInput = document.getElementById('filterBookingDate')?.value;
     const slotInput = document.getElementById('filterBookingSlot')?.value;
     if (!dateInput) return null;
+    if (!slotInput) return null;
     if (slotInput === 'immediate') {
         const now = new Date();
         const y = now.getFullYear();
@@ -1046,7 +1059,7 @@ function getSelectedScheduleDatetime() {
 function updateScheduledAtHiddenInput() {
     const dt = getSelectedScheduleDatetime();
     const hidden = document.getElementById('inputScheduledAt');
-    if (hidden && dt) hidden.value = dt;
+    if (hidden) hidden.value = dt || '';
 
     const display = document.getElementById('step2AppointmentDisplay');
     const slotSelect = document.getElementById('filterBookingSlot');
@@ -1619,6 +1632,15 @@ function changeCalendarMonth(delta) {
 
 let slotRequestSeq = 0;
 let slotAbortController = null;
+let slotValidationPending = false;
+
+function bookingDurationChanged() {
+    updateCostBreakdown();
+    const worker = getSelectedWorker();
+    if (worker && selectedDateStr) {
+        fetchWorkerSlots(worker.id, selectedDateStr, window.BOOKING_CONFIG?.baseUrl || '');
+    }
+}
 
 function selectCalendarDate(dateStr) {
     selectedDateStr = dateStr;
@@ -1657,6 +1679,8 @@ function fetchWorkerSlots(workerId, dateStr, baseUrl) {
     }
     slotAbortController = new AbortController();
     const currentSeq = ++slotRequestSeq;
+    slotValidationPending = true;
+    const requestedDuration = document.getElementById('estimatedDurationSelect')?.value || '2';
 
     const hour20 = window.BOOKING_CONFIG?.svgIcons?.hourglass20 || '';
     container.innerHTML = `
@@ -1667,7 +1691,7 @@ function fetchWorkerSlots(workerId, dateStr, baseUrl) {
     `;
     if (countLabel) countLabel.textContent = '';
 
-    fetch(baseUrl + '/api/worker_slots.php?worker_id=' + workerId + '&date=' + dateStr, {
+    fetch(baseUrl + '/api/worker_slots.php?worker_id=' + workerId + '&date=' + dateStr + '&duration_hours=' + encodeURIComponent(requestedDuration), {
         signal: slotAbortController.signal
     })
         .then(res => res.json())
@@ -1676,6 +1700,11 @@ function fetchWorkerSlots(workerId, dateStr, baseUrl) {
             const activeWorker = getSelectedWorker();
             if (!activeWorker || Number(activeWorker.id) !== Number(workerId) || selectedDateStr !== dateStr) {
                 return;
+            }
+            if (data.success) {
+                activeWorker.hourly_rate = data.hourly_rate;
+                activeWorker.minimum_billable_hours = data.minimum_billable_hours;
+                updateCostBreakdown();
             }
 
             if (!data.success) {
@@ -1707,6 +1736,7 @@ function fetchWorkerSlots(workerId, dateStr, baseUrl) {
             const isSelectedStillAvailable = data.slots && data.slots.some(s => s.datetime === selectedSlotDatetime && s.available);
             if (selectedSlotDatetime && !isSelectedStillAvailable) {
                 clearSlotSelection();
+                bookingToast.warning('Schedule changed', 'Choose another appointment time that fits the selected duration.');
             }
 
             if (!data.slots || data.slots.length === 0 || data.available_count === 0) {
@@ -1771,12 +1801,13 @@ function fetchWorkerSlots(workerId, dateStr, baseUrl) {
         .catch(err => {
             if (err.name === 'AbortError') return;
             if (currentSeq !== slotRequestSeq) return;
+            clearSlotSelection();
             container.innerHTML = `
                 <div style="text-align:center;padding:1.5rem;color:#EF4444;font-size:0.85rem;">
                     Error checking schedule. <button type="button" class="btn btn-ghost btn-sm" onclick="fetchWorkerSlots(${workerId}, '${dateStr}', '${baseUrl}')">Retry</button>
                 </div>
             `;
-        });
+        }).finally(() => { if (currentSeq === slotRequestSeq) slotValidationPending = false; });
 }
 
 function selectSlot(slot, btnEl) {
@@ -1837,6 +1868,11 @@ function initBookingFormSubmission() {
     if (!form || !submitBtn) return;
 
     form.addEventListener('submit', function (e) {
+        if (slotValidationPending) {
+            e.preventDefault();
+            bookingToast.warning('Checking schedule', 'Please wait for duration-aware availability to finish.');
+            return false;
+        }
         if (isSubmitting) {
             e.preventDefault();
             return false;
@@ -1850,24 +1886,24 @@ function initBookingFormSubmission() {
 
         if (!workerId || workerId === '0') {
             e.preventDefault();
-            FixItToast.warning('Missing Worker', 'Please choose a skilled worker first.');
+            bookingToast.warning('Missing Worker', 'Please choose a skilled worker first.');
             if (typeof goToStep === 'function') goToStep(1);
             return false;
         }
         if (!catId) {
             e.preventDefault();
-            FixItToast.warning('Missing Service', 'Please choose a service category.');
+            bookingToast.warning('Missing Service', 'Please choose a service category.');
             if (typeof goToStep === 'function') goToStep(1);
             return false;
         }
         if (!schedInput || !schedInput.value) {
             e.preventDefault();
-            FixItToast.warning('Missing Schedule', 'Please select an available appointment time slot.');
+            bookingToast.warning('Missing Schedule', 'Please select an available appointment time slot.');
             return false;
         }
         if (!descInput || descInput.value.trim().length < 5) {
             e.preventDefault();
-            FixItToast.warning('Job Description Required', 'Please provide at least 5 characters describing the job.');
+            bookingToast.warning('Job Description Required', 'Please provide at least 5 characters describing the job.');
             descInput?.focus();
             return false;
         }

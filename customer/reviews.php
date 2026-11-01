@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/../includes/auth.php';
+require_once __DIR__ . '/../includes/booking_reviews.php';
 requireLogin(ROLE_CUSTOMER);
 $user = getCurrentUser();
 $pdo  = getDB();
@@ -29,51 +30,15 @@ if ($booking) {
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && $booking && !$alreadyReviewed) {
     verifyCsrf();
-    $comment = trim($_POST['comment'] ?? '');
-    $punctuality   = (int)($_POST['punctuality_rating'] ?? 0);
-    $quality       = (int)($_POST['quality_rating'] ?? 0);
-    $communication = (int)($_POST['communication_rating'] ?? 0);
-
-    // Validate all three are between 1-5
-    if ($punctuality < 1 || $punctuality > 5 ||
-        $quality < 1 || $quality > 5 ||
-        $communication < 1 || $communication > 5) {
-        $error = 'Please rate all three categories (1-5 stars each).';
-    }
-
-    if (empty($error)) {
-        // Auto-compute overall rating as the average of the three sub-ratings
-        $rating = (int)round(($punctuality + $quality + $communication) / 3);
-
-        $stmt = $pdo->prepare('INSERT INTO reviews (booking_id,customer_id,worker_id,rating,punctuality_rating,quality_rating,communication_rating,comment) VALUES (?,?,?,?,?,?,?,?)');
-        $stmt->execute([
-            $bookingId,
-            $user['id'],
-            $booking['worker_user_id'],
-            $rating,
-            $punctuality,
-            $quality,
-            $communication,
-            $comment,
-        ]);
-
-        // Update worker avg rating
-        $pdo->prepare("
-            UPDATE worker_profiles SET avg_rating=(
-                SELECT AVG(rating) FROM reviews WHERE worker_id=? AND is_hidden=0
-            ) WHERE user_id=?
-        ")->execute([$booking['worker_user_id'], $booking['worker_user_id']]);
-
-        // Notify the worker about the new review
-        $notifMsg  = $user['name'] . ' rated your service ' . $rating . '/5 stars.'
-                   . ($comment ? ' — "' . mb_substr($comment, 0, 80) . (mb_strlen($comment) > 80 ? '…' : '') . '"' : '');
-        $pdo->prepare("
-            INSERT INTO notifications (user_id, title, message, type)
-            VALUES (?, 'New Review Received', ?, 'review')
-        ")->execute([$booking['worker_user_id'], $notifMsg]);
-
-        flash('success', 'Review submitted! Thank you.');
+    try {
+        $created = submitBookingReview($pdo, (int)$user['id'], $bookingId, $_POST);
+        flash('success', $created ? 'Review submitted! Thank you.' : 'You have already submitted a review for this booking.');
         redirect('/customer/history.php');
+    } catch (InvalidArgumentException | DomainException $exception) {
+        $error = $exception->getMessage();
+    } catch (Throwable $exception) {
+        error_log('Booking review submission failed: ' . $exception->getMessage());
+        $error = 'Could not save your review. Please refresh and try again.';
     }
 }
 

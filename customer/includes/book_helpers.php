@@ -66,7 +66,7 @@ if ($confirmedBookingId > 0 && isset($_GET['confirmed']) && $_GET['confirmed'] =
     $confStmt = $pdo->prepare("
         SELECT b.*, 
                w.name AS worker_name, w.avatar AS worker_avatar, w.phone AS worker_phone, w.is_verified AS worker_is_verified,
-               wp.hourly_rate, wp.avg_rating, wp.total_jobs,
+               b.hourly_rate_snapshot AS hourly_rate, wp.avg_rating, wp.total_jobs,
                c.name AS category_name
         FROM bookings b
         JOIN users w ON w.id = b.worker_id
@@ -116,6 +116,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         $house       = trim($_POST['address'] ?? '');
         $lat         = !empty($_POST['lat']) ? (float)$_POST['lat'] : null;
         $lng         = !empty($_POST['lng']) ? (float)$_POST['lng'] : null;
+        // Confirmation is meaningful only for supplied map coordinates, never the fallback below.
+        $destinationConfirmed = ($_POST['destination_confirmed'] ?? '') === '1'
+            && is_numeric($_POST['lat'] ?? null) && is_numeric($_POST['lng'] ?? null)
+            && ArrivalPolicy::coordinates($lat, $lng);
 
         // Fallback geocoding: If pin wasn't placed, use predefined Bacolod Barangay coordinates
         if (($lat === null || $lng === null) && !empty($barangay) && function_exists('getBacolodBarangayCoordinates')) {
@@ -153,7 +157,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                     $lat,
                     $lng,
                     $photoFile,
-                    $isAdvance
+                    $isAdvance,
+                    $_POST['duration_hours'] ?? null,
+                    $destinationConfirmed
                 );
 
                 // Record idempotency receipt to absorb duplicate requests
@@ -192,7 +198,7 @@ if (!in_array($preCatId, $validCategoryIds, true)) {
 $preselectedWorker = null;
 if ($preWorkerId > 0) {
     $pwStmt = $pdo->prepare("
-         SELECT u.id, u.name, u.avatar, u.is_verified, u.email_verified_at, wp.hourly_rate, wp.avg_rating, wp.total_jobs, wp.bio, wp.experience_years, wp.is_available, wp.accepts_advance_booking, wp.service_lat, wp.service_lng,
+         SELECT u.id, wp.id AS worker_profile_id, u.name, u.avatar, u.is_verified, u.email_verified_at, wp.hourly_rate, wp.minimum_billable_hours, wp.avg_rating, wp.total_jobs, wp.bio, wp.experience_years, wp.is_available, wp.accepts_advance_booking, wp.service_lat, wp.service_lng,
            EXISTS(SELECT 1 FROM bookings b WHERE b.worker_id=u.id AND b.status IN ('arrived','in_progress')) AS is_busy,
                (SELECT COUNT(*) FROM reviews WHERE worker_id=u.id AND is_hidden=0) AS review_count,
                (SELECT GROUP_CONCAT(c.name SEPARATOR ', ') FROM worker_services ws JOIN categories c ON c.id=ws.category_id WHERE ws.worker_id=wp.id) AS services_names,
@@ -250,7 +256,7 @@ if ($preWorkerId > 0) {
 
     if ($preCatId > 0) {
       $selectedServiceStmt = $pdo->prepare('SELECT 1 FROM worker_services WHERE worker_id = ? AND category_id = ? LIMIT 1');
-      $selectedServiceStmt->execute([(int)$preselectedWorker['id'], $preCatId]);
+      $selectedServiceStmt->execute([(int)$preselectedWorker['worker_profile_id'], $preCatId]);
       if (!$selectedServiceStmt->fetchColumn()) {
         $error = 'This worker does not offer the selected service. Choose another worker who offers it, or change the service.';
         $preselectedWorker = null;

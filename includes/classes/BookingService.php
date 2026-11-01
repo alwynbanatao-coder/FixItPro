@@ -1,6 +1,9 @@
 <?php
 require_once __DIR__ . '/../upload_helper.php';
 require_once __DIR__ . '/AppointmentValidator.php';
+require_once __DIR__ . '/TravelEligibility.php';
+require_once __DIR__ . '/ArrivalPolicy.php';
+require_once __DIR__ . '/ActiveJobPolicy.php';
 
 class BookingService {
     public const STATUS_PENDING              = 'pending';
@@ -115,7 +118,8 @@ class BookingService {
     /**
      * Inspect and generate available time slots for a worker on a specific date.
      */
-    public function getAvailableSlots(int $workerId, string $date): array {
+    public function getAvailableSlots(int $workerId, string $date, mixed $estimatedDuration = 2): array {
+        $estimatedDuration = BookingPricing::estimatedDuration($estimatedDuration);
         $timestamp = strtotime($date);
         if (!$timestamp) {
             throw new InvalidArgumentException("Invalid date format.");
@@ -148,6 +152,7 @@ class BookingService {
 
             $validation = $validator->validateAppointment($workerId, $slotDateTimeStr, [
                 'for_slot_view' => true,
+                'estimated_duration_hours' => $estimatedDuration,
             ]);
 
             if ($validation['valid']) {
@@ -189,6 +194,9 @@ class BookingService {
             'is_online'               => $isOnline,
             'accepts_advance_booking' => $acceptsAdvance,
             'hourly_rate'             => (float)$worker['hourly_rate'],
+            'minimum_billable_hours'  => (float)$worker['minimum_billable_hours'],
+            'estimated_duration_hours' => $estimatedDuration,
+            'estimated_labor_cost' => BookingPricing::laborCost($worker['hourly_rate'], $estimatedDuration, (float)$worker['minimum_billable_hours']),
             'date'                    => $date,
             'slots'                   => $slots,
             'available_count'         => $availableCount,
@@ -213,8 +221,11 @@ class BookingService {
         ?float $lat,
         ?float $lng,
         ?array $photoFile = null,
-        bool $isAdvanceBooking = false
+        bool $isAdvanceBooking = false,
+        mixed $estimatedDuration = 2,
+        bool $destinationConfirmed = false
     ): array {
+        $estimatedDuration = BookingPricing::estimatedDuration($estimatedDuration);
         if (!$customerId || !$workerId || !$categoryId) {
             throw new InvalidArgumentException("Missing customer, worker, or service category.");
         }
@@ -276,7 +287,7 @@ class BookingService {
             $this->pdo->beginTransaction();
         }
         try {
-            $workerLock = $this->pdo->prepare('SELECT id, is_available, accepts_advance_booking, hourly_rate, service_radius_km, service_lat, service_lng, lat, lng FROM worker_profiles WHERE user_id = ? FOR UPDATE');
+            $workerLock = $this->pdo->prepare('SELECT id, is_available, accepts_advance_booking, hourly_rate, minimum_billable_hours, service_radius_km, service_lat, service_lng, lat, lng FROM worker_profiles WHERE user_id = ? FOR UPDATE');
             $workerLock->execute([$workerId]);
             $lockedWorker = $workerLock->fetch();
             if (!$lockedWorker) {
@@ -292,7 +303,8 @@ class BookingService {
                 throw new Exception("Your booking privileges are temporarily suspended until {$untilFormatted} due to upheld disputes against your account. Please contact customer support if you believe this is in error.");
             }
 
-            $bookingPrice = (float)$lockedWorker['hourly_rate'];
+            $minimumHours = BookingPricing::minimumDuration($lockedWorker['minimum_billable_hours']);
+            $bookingPrice = BookingPricing::laborCost($lockedWorker['hourly_rate'], $estimatedDuration, $minimumHours);
             $isAdvanceBooking = !(bool)$lockedWorker['is_available'];
             $pendingExpiryHours = defined('BOOKING_REQUEST_EXPIRY_HOURS') ? BOOKING_REQUEST_EXPIRY_HOURS : 24;
             $pendingExpiresAt = date('Y-m-d H:i:s', min(time() + $pendingExpiryHours * 3600, $scheduledTimestamp));
@@ -301,6 +313,7 @@ class BookingService {
             $validator = new AppointmentValidator($this->pdo);
             $validation = $validator->validateAppointment($workerId, $scheduledAt, [
                 'customer_id' => $customerId,
+                'estimated_duration_hours' => $estimatedDuration,
                 'category_id' => $categoryId,
                 'lat'         => $lat,
                 'lng'         => $lng,
@@ -313,9 +326,9 @@ class BookingService {
             // applies the same active-reservation rules as slot availability.
             $ins = $this->pdo->prepare("
                 INSERT INTO bookings
-                    (customer_id, worker_id, category_id, scheduled_at, pending_expires_at, address, lat, lng, notes, job_photo, status, is_advance_booking, total_price, duration_hours)
+                    (customer_id, worker_id, category_id, scheduled_at, pending_expires_at, address, lat, lng, notes, job_photo, status, is_advance_booking, total_price, duration_hours, hourly_rate_snapshot, minimum_billable_hours_snapshot, estimated_duration_hours, estimated_labor_cost, pricing_method, destination_confirmed)
                 VALUES 
-                    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, 1.0)
+                    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, NULL, NULL, ?, ?, ?, ?, 'hourly', ?)
             ");
             $ins->execute([
                 $customerId,
@@ -329,7 +342,11 @@ class BookingService {
                 $combinedNotes,
                 $jobPhotoPath,
                 $isAdvanceBooking ? 1 : 0,
+                $lockedWorker['hourly_rate'],
+                $minimumHours,
+                $estimatedDuration,
                 $bookingPrice,
+                $destinationConfirmed && ArrivalPolicy::coordinates($lat, $lng) ? 1 : 0,
             ]);
             $newBookingId = (int)$this->pdo->lastInsertId();
 
@@ -407,43 +424,84 @@ class BookingService {
         }
     }
 
+    /** Server-owned clock; overridden only by deterministic test subclasses. */
+    protected function acceptanceNow(): int { return time(); }
+
+    private function assertAcceptanceTime(array $booking): void {
+        $now = $this->acceptanceNow();
+        if (AppointmentValidator::isPendingRequestExpired($booking, $now)) {
+            throw new DomainException('This booking request has expired and can no longer be accepted.');
+        }
+        $start = strtotime((string)$booking['scheduled_at']);
+        if ($start === false || $start <= $now) {
+            throw new DomainException('The scheduled appointment has already started.');
+        }
+    }
+
     public function accept(array $booking): string {
+        if ($this->role !== ROLE_WORKER || (int)($booking['worker_id'] ?? 0) !== $this->userId) {
+            throw new DomainException('You are not authorized to accept this booking.');
+        }
+        $owner = $this->pdo->prepare('SELECT worker_id FROM bookings WHERE id=?');
+        $owner->execute([(int)($booking['id'] ?? 0)]);
+        if ((int)$owner->fetchColumn() !== $this->userId) {
+            throw new DomainException('You are not authorized to accept this booking.');
+        }
         return $this->atomically(function () use ($booking): string {
             // 1. Lock worker profile FOR UPDATE
             $wLock = $this->pdo->prepare('SELECT id, is_available, accepts_advance_booking FROM worker_profiles WHERE user_id = ? FOR UPDATE');
             $wLock->execute([(int)$booking['worker_id']]);
             $worker = $wLock->fetch();
             if (!$worker) {
-                throw new Exception("Worker profile not found.");
+                throw new DomainException('Worker profile is unavailable.');
             }
 
             // 2. Lock booking row FOR UPDATE
             $bLock = $this->pdo->prepare('SELECT * FROM bookings WHERE id = ? FOR UPDATE');
             $bLock->execute([(int)$booking['id']]);
             $currentBooking = $bLock->fetch();
-            if (!$currentBooking || $currentBooking['status'] !== 'pending') {
-                throw new Exception("Only pending bookings can be accepted.");
+            if (!$currentBooking || (int)$currentBooking['worker_id'] !== $this->userId) {
+                throw new DomainException('You are not authorized to accept this booking.');
+            }
+            if ($currentBooking['status'] !== 'pending') {
+                $message = match ($currentBooking['status']) {
+                    'accepted' => 'This booking has already been accepted.',
+                    'declined' => 'This booking has been declined and cannot be accepted.',
+                    'cancelled' => 'This booking has been cancelled and cannot be accepted.',
+                    default => 'This booking is no longer pending.',
+                };
+                throw new DomainException($message);
             }
 
             // Check if request has expired
-            if (AppointmentValidator::isPendingRequestExpired($currentBooking)) {
-                throw new Exception("This booking request has expired and can no longer be accepted.");
+            $this->assertAcceptanceTime($currentBooking);
+            $account = $this->pdo->prepare("SELECT is_active,is_verified,email_verified_at,role FROM users WHERE id=? LOCK IN SHARE MODE");
+            $account->execute([$this->userId]);
+            $actor = $account->fetch();
+            if (!$actor || !$actor['is_active'] || $actor['role'] !== ROLE_WORKER) {
+                throw new DomainException('Your worker account is inactive or unavailable.');
+            }
+            if (!$actor['is_verified'] || empty($actor['email_verified_at'])) {
+                throw new DomainException('Your worker account must be email-verified and approved before accepting bookings.');
             }
 
             // Validate appointment availability excluding this booking
-            $validator = new AppointmentValidator($this->pdo);
+            $validator = new AppointmentValidator($this->pdo, fn(): int => $this->acceptanceNow());
             $res = $validator->validateAppointment((int)$currentBooking['worker_id'], $currentBooking['scheduled_at'], [
+                'context' => 'acceptance',
                 'exclude_booking_id' => (int)$currentBooking['id'],
+                'estimated_duration_hours' => (int)BookingPricing::reservationHours($currentBooking),
                 'customer_id'        => (int)$currentBooking['customer_id'],
                 'category_id'        => (int)$currentBooking['category_id'],
                 'lat'                => $currentBooking['lat'] !== null ? (float)$currentBooking['lat'] : null,
                 'lng'                => $currentBooking['lng'] !== null ? (float)$currentBooking['lng'] : null,
             ]);
             if (!$res['valid']) {
-                throw new Exception("Cannot accept booking: " . $res['reason']);
+                throw new DomainException('Cannot accept booking: ' . $res['reason']);
             }
 
             $newStatus = 'accepted';
+            $this->assertAcceptanceTime($currentBooking);
             $this->updateStatus($currentBooking['id'], $newStatus, $currentBooking['status']);
             $this->notify($currentBooking['customer_id'], 'Booking Accepted', 'Your worker accepted the request. Keep the scheduled time available and use Track for appointment updates.', 'booking', 'booking:' . $currentBooking['id'] . ':accepted:' . $currentBooking['customer_id']);
             return $newStatus;
@@ -452,8 +510,15 @@ class BookingService {
 
     public function decline(array $booking, string $reason): string {
         return $this->atomically(function () use ($booking, $reason): string {
+        $booking = $this->lockBookingForUpdate((int)$booking['id']);
+        if (!$booking || (int)$booking['worker_id'] !== $this->userId || $this->role !== ROLE_WORKER) {
+            throw new Exception('Only the assigned worker may decline this booking.');
+        }
         if ($booking['status'] !== 'pending') {
             throw new Exception("Only pending bookings can be declined.");
+        }
+        if (AppointmentValidator::isPendingRequestExpired($booking)) {
+            throw new Exception('This booking request has expired and can no longer be declined.');
         }
         $reason = trim($reason);
         if ($reason === '') {
@@ -658,17 +723,17 @@ class BookingService {
     }
 
     public static function hasRecentLocationNearBooking(PDO $pdo, array $booking): bool {
-        if ($booking['lat'] === null || $booking['lng'] === null) {
+        if ($booking['lat'] === null || $booking['lng'] === null || empty($booking['travel_started_at_ms'])) {
             return false;
         }
 
         $stmt = $pdo->prepare("
             SELECT lat,lng,accuracy_m,fix_timestamp_ms
             FROM worker_locations
-            WHERE worker_id=? AND updated_at >= DATE_SUB(NOW(), INTERVAL 15 MINUTE)
+            WHERE worker_id=? AND booking_id=? AND fix_timestamp_ms>=? AND updated_at >= DATE_SUB(NOW(), INTERVAL 15 MINUTE)
             FOR UPDATE
         ");
-        $stmt->execute([(int)$booking['worker_id']]);
+        $stmt->execute([(int)$booking['worker_id'], (int)$booking['id'], (int)$booking['travel_started_at_ms']]);
         $location = $stmt->fetch(PDO::FETCH_ASSOC);
         if (!$location || $location['accuracy_m'] === null
             || (float)$location['accuracy_m'] <= 0
@@ -718,6 +783,7 @@ class BookingService {
             $validator = new AppointmentValidator($this->pdo);
             $res = $validator->validateAppointment((int)$currentBooking['worker_id'], $proposedTime, [
                 'exclude_booking_id' => (int)$currentBooking['id'],
+                'estimated_duration_hours' => (int)BookingPricing::reservationHours($currentBooking),
                 'customer_id'        => (int)$currentBooking['customer_id'],
                 'category_id'        => (int)$currentBooking['category_id'],
                 'lat'                => $currentBooking['lat'] !== null ? (float)$currentBooking['lat'] : null,
@@ -798,6 +864,7 @@ class BookingService {
             $validator = new AppointmentValidator($this->pdo);
             $res = $validator->validateAppointment((int)$currentBooking['worker_id'], $currentBooking['proposed_time'], [
                 'exclude_booking_id' => (int)$currentBooking['id'],
+                'estimated_duration_hours' => (int)BookingPricing::reservationHours($currentBooking),
                 'customer_id'        => (int)$currentBooking['customer_id'],
                 'category_id'        => (int)$currentBooking['category_id'],
                 'lat'                => $currentBooking['lat'] !== null ? (float)$currentBooking['lat'] : null,
@@ -955,28 +1022,36 @@ class BookingService {
         ];
     }
 
+    protected function travelNowMilliseconds(): int { return (int)round(microtime(true) * 1000); }
+
     public function startTravel(int $bookingId): string {
+        if ($this->role !== ROLE_WORKER) throw new DomainException('Only the assigned worker may start travel.');
         return $this->atomically(function () use ($bookingId): string {
             $workerLock = $this->pdo->prepare('SELECT id FROM worker_profiles WHERE user_id=? FOR UPDATE');
             $workerLock->execute([$this->userId]);
             if (!$workerLock->fetchColumn()) {
-                throw new Exception('Worker profile not found.');
+                throw new DomainException('Worker profile is unavailable.');
             }
             $stmt = $this->pdo->prepare('SELECT * FROM bookings WHERE id=? FOR UPDATE');
             $stmt->execute([$bookingId]);
             $booking = $stmt->fetch();
             if (!$booking || (int)$booking['worker_id'] !== $this->userId) {
-                throw new Exception('This is not your booking.');
+                throw new DomainException('You are not authorized to start travel for this booking.');
             }
-            if ($booking['status'] !== self::STATUS_ACCEPTED || !empty($booking['travel_started_at'])) {
-                throw new Exception('Travel can only be started once for an accepted booking that has not arrived.');
+            $account = $this->pdo->prepare("SELECT is_active,is_verified,email_verified_at,role FROM users WHERE id=? LOCK IN SHARE MODE");
+            $account->execute([$this->userId]); $actor = $account->fetch();
+            if (!$actor || !$actor['is_active'] || $actor['role'] !== ROLE_WORKER || !$actor['is_verified'] || empty($actor['email_verified_at'])) {
+                throw new DomainException('An active, email-verified and approved worker account is required to start travel.');
             }
-            if ($booking['proposed_time'] !== null) {
-                throw new Exception('Travel cannot start while a reschedule proposal is open.');
-            }
-            $startedAtMs = (int)round(microtime(true) * 1000);
-            $this->pdo->prepare('UPDATE bookings SET travel_started_at=NOW(3), travel_started_at_ms=?, updated_at=NOW() WHERE id=? AND status=?')
-                ->execute([$startedAtMs, $bookingId, self::STATUS_ACCEPTED]);
+            $startedAtMs = $this->travelNowMilliseconds();
+            $eligibility = TravelEligibility::evaluate($booking, intdiv($startedAtMs, 1000));
+            if (!$eligibility['can_start']) throw new DomainException($eligibility['reason']);
+            if ($booking['travel_started_at_ms'] !== null) throw new DomainException('A travel session is already recorded. Its incomplete state needs review before another travel start.');
+            ActiveJobPolicy::assertNoOther($this->pdo, $this->userId, $bookingId);
+            $stamp = (new DateTimeImmutable('@'.intdiv($startedAtMs, 1000)))->setTimezone(new DateTimeZone('Asia/Manila'))->format('Y-m-d H:i:s').sprintf('.%03d', $startedAtMs % 1000);
+            $update = $this->pdo->prepare('UPDATE bookings SET travel_started_at=?, travel_started_at_ms=?, updated_at=NOW() WHERE id=? AND status=? AND travel_started_at IS NULL AND travel_started_at_ms IS NULL AND proposed_time IS NULL');
+            $update->execute([$stamp, $startedAtMs, $bookingId, self::STATUS_ACCEPTED]);
+            if ($update->rowCount() !== 1) throw new DomainException('Travel state changed. Please refresh this booking.');
             $history = $this->pdo->prepare('INSERT INTO booking_status_history (booking_id,from_status,to_status,changed_by,actor_role,reason) VALUES (?,?,?,?,?,?)');
             $history->execute([$bookingId, self::STATUS_ACCEPTED, self::STATUS_ACCEPTED, $this->userId, $this->role, 'Worker explicitly started travelling; customer tracking enabled.']);
             $this->notify((int)$booking['customer_id'], 'Worker En Route', 'Your worker started travelling to your appointment. Booking-specific live tracking is now available.', 'booking', 'booking:' . $bookingId . ':travel_started:' . $booking['customer_id']);
@@ -984,35 +1059,61 @@ class BookingService {
         });
     }
 
+    protected function arrivalNowMilliseconds(): int {
+        return (int)floor(microtime(true) * 1000);
+    }
+
+    private function requireArrivalActor(string $role): void {
+        $stmt = $this->pdo->prepare('SELECT role,is_active,is_verified,email_verified_at FROM users WHERE id=? LOCK IN SHARE MODE');
+        $stmt->execute([$this->userId]);
+        $user = $stmt->fetch();
+        if ($this->role !== $role || !$user || $user['role'] !== $role || !(bool)$user['is_active']) {
+            throw new DomainException('An active authorized account is required for this action.');
+        }
+        if ($role === 'worker' && (empty($user['is_verified']) || empty($user['email_verified_at']))) {
+            throw new DomainException('Worker approval and email verification are required.');
+        }
+    }
+
+    private function requireArrivalTravel(array $booking): void {
+        if ($booking['status'] !== self::STATUS_ACCEPTED || empty($booking['travel_started_at'])
+            || empty($booking['travel_started_at_ms']) || !empty($booking['proposed_time'])) {
+            throw new DomainException('Arrival requires an accepted booking with authorized active travel and no pending reschedule.');
+        }
+    }
+
     public function arrived(array $booking): string {
         return $this->atomically(function () use ($booking): string {
             if ($this->role !== 'worker') {
-                throw new Exception('Only the assigned worker may report arrival.');
+                throw new DomainException('Only the assigned worker may report arrival.');
             }
             $workerLock = $this->pdo->prepare('SELECT id FROM worker_profiles WHERE user_id=? FOR UPDATE');
             $workerLock->execute([$this->userId]);
             if (!$workerLock->fetchColumn()) {
-                throw new Exception('Worker profile not found.');
+                throw new DomainException('Worker profile not found.');
             }
             $stmt = $this->pdo->prepare('SELECT * FROM bookings WHERE id=? FOR UPDATE');
             $stmt->execute([(int)$booking['id']]);
             $currentBooking = $stmt->fetch();
             if (!$currentBooking || (int)$currentBooking['worker_id'] !== $this->userId) {
-                throw new Exception('This is not your booking.');
+                throw new DomainException('This is not your booking.');
             }
-            if ($currentBooking['status'] !== self::STATUS_ACCEPTED || empty($currentBooking['travel_started_at']) || !empty($currentBooking['proposed_time'])) {
-                throw new Exception('Arrival can only be reported for an accepted booking with active travel.');
-            }
-            $update = $this->pdo->prepare("UPDATE bookings SET status='arrived', arrival_method='manual', arrival_verified_at=NOW(), arrival_lat=NULL, arrival_lng=NULL, arrival_accuracy_m=NULL, arrival_distance_m=NULL, updated_at=NOW() WHERE id=? AND status='accepted'");
-            $update->execute([(int)$currentBooking['id']]);
+            $this->requireArrivalActor('worker');
+            $this->requireArrivalTravel($currentBooking);
+            ActiveJobPolicy::assertNoOther($this->pdo, $this->userId, (int)$currentBooking['id']);
+            $fixStmt = $this->pdo->prepare('SELECT worker_locations.*, UNIX_TIMESTAMP(updated_at) AS received_at_seconds FROM worker_locations WHERE worker_id=? FOR UPDATE');
+            $fixStmt->execute([$this->userId]);
+            $evidence = ArrivalPolicy::gpsEvidence($currentBooking, $fixStmt->fetch() ?: null, $this->arrivalNowMilliseconds());
+            $update = $this->pdo->prepare("UPDATE bookings SET status='arrived', arrival_method='gps', arrival_verified_at=NOW(), arrival_lat=?, arrival_lng=?, arrival_accuracy_m=?, arrival_distance_m=?, updated_at=NOW() WHERE id=? AND status='accepted'");
+            $update->execute([$evidence['lat'], $evidence['lng'], $evidence['accuracy'], $evidence['distance'], (int)$currentBooking['id']]);
             if ($update->rowCount() !== 1) {
-                throw new Exception('This booking was already updated. Refresh and check its current status.');
+                throw new DomainException('This booking was already updated. Refresh and check its current status.');
             }
             $bookingId = (int)$currentBooking['id'];
             $customerId = (int)$currentBooking['customer_id'];
-            $this->recordStatusHistory($bookingId, self::STATUS_ACCEPTED, self::STATUS_ARRIVED, 'Worker manually reported arrival; this was not GPS-verified.');
-            $this->closePendingArrivalRequests($bookingId, 'Worker reported arrival; no GPS verification was used.');
-            $this->notify($customerId, 'Worker Reported Arrival', 'The worker marked themselves as arrived. This was not GPS-verified.', 'arrival', 'booking:' . $bookingId . ':worker_reported_arrival:' . $customerId);
+            $this->recordStatusHistory($bookingId, self::STATUS_ACCEPTED, self::STATUS_ARRIVED, 'Arrival GPS-verified against the confirmed service destination using fresh travel-session evidence.');
+            $this->closePendingArrivalRequests($bookingId, 'Superseded by GPS-verified arrival.');
+            $this->notify($customerId, 'Worker Arrival GPS-Verified', 'Arrival at your confirmed service destination was GPS-verified. Live travel tracking has ended.', 'arrival', 'booking:' . $bookingId . ':gps_arrived:' . $customerId);
             return self::STATUS_ARRIVED;
         });
     }
@@ -1030,22 +1131,24 @@ class BookingService {
             if (!$booking || (int)$booking['worker_id'] !== $this->userId) {
                 throw new Exception('This is not your booking.');
             }
-            if ($booking['status'] !== self::STATUS_ACCEPTED || empty($booking['travel_started_at']) || !empty($booking['proposed_time'])) {
-                throw new Exception('A manual arrival request requires an accepted booking with an active travel event.');
-            }
+            $this->requireArrivalActor('worker');
+            $this->requireArrivalTravel($booking);
+            ActiveJobPolicy::assertNoOther($this->pdo, $this->userId, $bookingId);
             $reason = trim($reason);
             $gpsFailureDetails = trim($gpsFailureDetails);
-            if (mb_strlen($reason) < 10 || mb_strlen($gpsFailureDetails) < 5) {
-                throw new InvalidArgumentException('Explain why manual arrival is needed and describe the GPS failure.');
+            if (mb_strlen($reason) < 10 || mb_strlen($reason) > 2000 || mb_strlen($gpsFailureDetails) < 5 || mb_strlen($gpsFailureDetails) > 2000) {
+                throw new DomainException('Explain why manual arrival is needed (10–2000 characters) and the GPS problem (5–2000 characters).');
             }
             $pending = $this->pdo->prepare("SELECT id FROM booking_arrival_requests WHERE booking_id=? AND status='pending' LIMIT 1 FOR UPDATE");
             $pending->execute([$bookingId]);
             if ($pending->fetchColumn()) {
-                throw new Exception('A manual arrival request is already awaiting a decision.');
+                throw new DomainException('A manual arrival request is already awaiting a decision.');
             }
             $this->pdo->prepare("INSERT INTO booking_arrival_requests (booking_id,worker_id,reason,gps_failure_details) VALUES (?,?,?,?)")
                 ->execute([$bookingId, $this->userId, $reason, $gpsFailureDetails]);
-            $this->notify((int)$booking['customer_id'], 'Manual Arrival Confirmation Requested', 'The worker reported a GPS problem and requested manual arrival confirmation. Review the reason in your booking tracking page.', 'booking', 'booking:' . $bookingId . ':manual_arrival_requested:' . $booking['customer_id']);
+            $requestId = (int)$this->pdo->lastInsertId();
+            $this->recordStatusHistory($bookingId, self::STATUS_ACCEPTED, self::STATUS_ACCEPTED, 'Worker requested independent manual arrival confirmation; no arrival confirmed.');
+            $this->notify((int)$booking['customer_id'], 'Manual Arrival Confirmation Requested', 'The worker cannot verify arrival by GPS and requested your confirmation. Review the reason in your booking tracking page.', 'booking', 'booking:' . $bookingId . ':manual_arrival_requested:' . $requestId);
             return 'manual_arrival_pending';
         });
     }
@@ -1072,30 +1175,40 @@ class BookingService {
             $isCustomer = $this->role === 'customer' && (int)$booking['customer_id'] === $this->userId;
             $isAdmin = $this->role === 'admin' || (defined('ROLE_ADMIN') && $this->role === ROLE_ADMIN);
             if (!$isCustomer && !$isAdmin) {
-                throw new Exception('Only the booking customer or an administrator may resolve this request.');
+                throw new DomainException('Only the booking customer or an administrator may resolve this request.');
             }
+            $this->requireArrivalActor($isAdmin ? 'admin' : 'customer');
+            if ($this->userId === $workerId) throw new DomainException('Workers cannot approve their own arrival.');
+            $accountStmt = $this->pdo->prepare("SELECT id FROM users WHERE id=? AND role='worker' AND is_active=1 AND is_verified=1 AND email_verified_at IS NOT NULL LOCK IN SHARE MODE");
+            $accountStmt->execute([$workerId]);
+            if (!$accountStmt->fetchColumn()) throw new DomainException('The assigned worker must remain active and approved before arrival confirmation.');
             if ($approve && $isAdmin && (mb_strlen(trim($resolutionReason)) < 10 || mb_strlen(trim($independentEvidence)) < 10)) {
-                throw new InvalidArgumentException('Administrator approval requires why customer confirmation was unavailable and independent supporting evidence.');
+                throw new DomainException('Administrator approval requires why customer confirmation was unavailable and independent supporting evidence.');
             }
+            if (mb_strlen($resolutionReason) > 2000 || mb_strlen($independentEvidence) > 2000) throw new DomainException('Resolution details must be at most 2000 characters.');
             $requestStmt = $this->pdo->prepare("SELECT * FROM booking_arrival_requests WHERE id=? AND booking_id=? AND worker_id=? AND status='pending' FOR UPDATE");
             $requestStmt->execute([$requestId, $bookingId, $workerId]);
             $request = $requestStmt->fetch();
             if (!$request) {
-                throw new Exception('Manual arrival request is no longer pending.');
+                throw new DomainException('Manual arrival request is no longer pending.');
             }
-            if ($booking['status'] !== self::STATUS_ACCEPTED || empty($booking['travel_started_at']) || !empty($booking['proposed_time'])) {
-                throw new Exception('Manual arrival can only be resolved for an accepted booking with active travel.');
-            }
+            $this->requireArrivalTravel($booking);
             $newRequestStatus = $approve ? 'approved' : 'rejected';
+            if ($approve) ActiveJobPolicy::assertNoOther($this->pdo, $workerId, $bookingId);
+            if ($approve && strcmp($request['requested_at'], substr($booking['travel_started_at'], 0, 19)) < 0) {
+                throw new DomainException('This arrival request belongs to an earlier travel session. Refresh the booking or contact support.');
+            }
             $reason = trim($resolutionReason);
             if ($approve && $isCustomer && $reason === '') {
                 $reason = 'Customer confirmed the worker had arrived.';
             }
-            $this->pdo->prepare('UPDATE booking_arrival_requests SET status=?, resolved_by=?, resolved_actor_role=?, resolution_reason=?, independent_evidence=?, resolved_at=NOW() WHERE id=? AND status=?')
-                ->execute([$newRequestStatus, $this->userId, $isAdmin ? 'admin' : 'customer', $reason, $isAdmin ? trim($independentEvidence) : null, $requestId, 'pending']);
+            $resolution = $this->pdo->prepare('UPDATE booking_arrival_requests SET status=?, resolved_by=?, resolved_actor_role=?, resolution_reason=?, independent_evidence=?, resolved_at=NOW() WHERE id=? AND status=?');
+            $resolution->execute([$newRequestStatus, $this->userId, $isAdmin ? 'admin' : 'customer', $reason, $isAdmin ? trim($independentEvidence) : null, $requestId, 'pending']);
+            if ($resolution->rowCount() !== 1) throw new DomainException('This arrival request was already resolved. Refresh the booking.');
 
             if (!$approve) {
-                $this->notify($workerId, 'Manual Arrival Not Confirmed', 'The customer did not confirm manual arrival. The booking remains accepted; use GPS arrival or contact support.', 'booking', 'booking:' . $bookingId . ':manual_arrival_rejected:' . $requestId);
+                $this->recordStatusHistory($bookingId, self::STATUS_ACCEPTED, self::STATUS_ACCEPTED, ($isAdmin ? 'Administrator' : 'Customer') . ' rejected manual arrival confirmation. ' . $reason);
+                $this->notify($workerId, 'Manual Arrival Not Confirmed', 'Manual arrival was not confirmed. The booking remains accepted; retry GPS or contact the customer or support.', 'booking', 'booking:' . $bookingId . ':manual_arrival_rejected:' . $requestId);
                 return 'manual_arrival_rejected';
             }
 
@@ -1118,16 +1231,20 @@ class BookingService {
     }
 
     private function closePendingArrivalRequests(int $bookingId, string $reason): void {
-        $stmt = $this->pdo->prepare("UPDATE booking_arrival_requests SET status='rejected', resolved_by=?, resolved_actor_role='worker', resolution_reason=?, resolved_at=NOW() WHERE booking_id=? AND status='pending'");
-        $stmt->execute([$this->userId, $reason, $bookingId]);
+        $stmt = $this->pdo->prepare("UPDATE booking_arrival_requests SET status='rejected', resolved_by=?, resolved_actor_role=?, resolution_reason=?, resolved_at=NOW() WHERE booking_id=? AND status='pending'");
+        $stmt->execute([$this->userId, $this->role, $reason, $bookingId]);
     }
 
     public function start(array $booking): string {
         return $this->atomically(function () use ($booking): string {
         $currentBooking = $this->lockBookingForUpdate((int)$booking['id']);
+        $this->requireArrivalActor('worker');
+        if (!$currentBooking || (int)$currentBooking['worker_id'] !== $this->userId) throw new DomainException('This is not your booking.');
         if (!$currentBooking || $currentBooking['status'] !== self::STATUS_ARRIVED) {
-            throw new Exception("Cannot start. Worker has not arrived.");
+            throw new DomainException('Cannot start work before confirmed arrival. Refresh the booking.');
         }
+        if (!ArrivalPolicy::confirmed($this->pdo, $currentBooking)) throw new DomainException('Arrival has no authorized GPS or customer/administrator confirmation. Contact support before starting work.');
+        ActiveJobPolicy::assertNoOther($this->pdo, $this->userId, (int)$currentBooking['id']);
         
         $newStatus = 'in_progress';
         $stmt = $this->pdo->prepare('UPDATE bookings SET started_at=NOW() WHERE id=? AND status=?');
@@ -1205,27 +1322,12 @@ class BookingService {
                 throw new Exception('Invalid completion timestamps; completion must not precede the actual service start.');
             }
 
-            $rawHours = max(0.1, $elapsedSeconds / 3600);
-            $overtimeThreshold = defined('OVERTIME_REVIEW_THRESHOLD_HOURS') ? (float)OVERTIME_REVIEW_THRESHOLD_HOURS : 12.0;
-            $maxCap = defined('MAX_BILLABLE_HOURS_PER_JOB') ? (float)MAX_BILLABLE_HOURS_PER_JOB : 8.0;
-            $hours = 1.0;
-            $price = null;
-            $requiresAdminReview = 0;
-
-            if ($rawHours > $overtimeThreshold) {
-                $requiresAdminReview = 1;
-                $hours = $maxCap;
-            } else {
-                $hours = min($maxCap, max(1.0, ceil($rawHours * 2) / 2));
-                $rateStmt = $this->pdo->prepare('SELECT hourly_rate FROM worker_profiles WHERE user_id=?');
-                $rateStmt->execute([(int)$currentBooking['worker_id']]);
-                $workerProfile = $rateStmt->fetch();
-                $price = (float)($workerProfile['hourly_rate'] ?? 0) * $hours;
-            }
-
-            $stmt = $this->pdo->prepare('UPDATE bookings SET total_price=?, duration_hours=?, requires_admin_review=? WHERE id=? AND status=?');
-            $stmt->execute([$price, $price !== null ? $hours : null, $requiresAdminReview, $bookingId, self::STATUS_IN_PROGRESS]);
-
+            $billing = BookingPricing::finalBilling($currentBooking, $elapsedSeconds);
+            $price = $billing['price'];
+            $hours = $billing['billable_hours'];
+            $requiresAdminReview = $billing['review'];
+            $stmt = $this->pdo->prepare('UPDATE bookings SET total_price=?, duration_hours=?, actual_duration_hours=?, requires_admin_review=? WHERE id=? AND status=?');
+            $stmt->execute([$price, $hours, $billing['actual_hours'], $requiresAdminReview, $bookingId, self::STATUS_IN_PROGRESS]);
             if ($price !== null && !$requiresAdminReview) {
                 $wpUpdate = $this->pdo->prepare('UPDATE worker_profiles SET total_jobs = total_jobs + 1, total_earnings = total_earnings + ? WHERE user_id = ?');
                 $wpUpdate->execute([$price, (int)$currentBooking['worker_id']]);
@@ -1234,8 +1336,8 @@ class BookingService {
             $this->updateStatus($bookingId, self::STATUS_COMPLETED, $currentBooking['status']);
 
             if ($requiresAdminReview) {
-                $this->notify((int)$currentBooking['customer_id'], 'Job Completed — Billing Flagged for Review', 'Your job is complete. Because the active duration exceeded 12 hours, the final bill has been flagged for administrator confirmation rather than automatic charging.', 'booking', 'booking:' . $bookingId . ':review:' . $currentBooking['customer_id']);
-                $this->notify((int)$currentBooking['worker_id'], 'Job Completed — Overtime Flagged for Review', 'Job marked complete. Duration exceeded 12 hours and has been flagged for administrator confirmation.', 'booking', 'booking:' . $bookingId . ':review:' . $currentBooking['worker_id']);
+                $this->notify((int)$currentBooking['customer_id'], 'Job Completed — Billing Flagged for Review', 'Your job is complete. The final bill requires administrator confirmation because of overtime or missing historical pricing information.', 'booking', 'booking:' . $bookingId . ':review:' . $currentBooking['customer_id']);
+                $this->notify((int)$currentBooking['worker_id'], 'Job Completed — Overtime Flagged for Review', 'Job marked complete. Billing requires administrator confirmation for overtime or missing historical pricing information.', 'booking', 'booking:' . $bookingId . ':review:' . $currentBooking['worker_id']);
             } else {
                 $this->notify((int)$currentBooking['customer_id'], 'Job Completed', 'Your job is complete. Review the completed booking and leave feedback for your worker in Booking History.', 'review', 'booking:' . $bookingId . ':completed:' . $currentBooking['customer_id']);
             }

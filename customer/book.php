@@ -62,8 +62,12 @@ include __DIR__ . '/../includes/header.php';
 
         <div>
           <div style="font-size:0.75rem;color:var(--text-muted);text-transform:uppercase;font-weight:600;">Pricing &amp; Labor</div>
-          <div style="font-weight:600;color:var(--text-primary);margin-top:2px;">₱<?= number_format((float)$confirmedBooking['hourly_rate'], 2) ?> / hr (<?= (float)($confirmedBooking['duration_hours'] ?: 2.0) ?> hrs est.)</div>
-          <div style="font-weight:700;color:#10B981;font-size:1.05rem;margin-top:2px;">Total Est: ₱<?= number_format((float)($confirmedBooking['total_price'] ?? ($confirmedBooking['hourly_rate'] * 2)), 2) ?></div>
+          <?php if ($confirmedBooking['estimated_duration_hours'] !== null): ?>
+          <div>Agreed hourly rate: ₱<?= number_format((float)$confirmedBooking['hourly_rate_snapshot'], 2) ?> / hr</div>
+          <div>Estimated duration: <?= (int)$confirmedBooking['estimated_duration_hours'] ?> hours</div>
+          <div>Minimum billing: <?= (float)$confirmedBooking['minimum_billable_hours_snapshot'] ?> hours (₱<?= number_format((float)$confirmedBooking['hourly_rate_snapshot'] * (float)$confirmedBooking['minimum_billable_hours_snapshot'], 2) ?>)</div>
+          <div style="font-weight:700;color:#10B981;font-size:1.05rem;margin-top:2px;">Total Est: ₱<?= number_format((float)$confirmedBooking['estimated_labor_cost'], 2) ?></div>
+          <?php else: ?><div>Historical booking — original estimate unavailable.</div><?php endif; ?>
           <div style="font-size:0.75rem;color:var(--text-muted);">Cash upon completion</div>
         </div>
       </div>
@@ -265,16 +269,10 @@ include __DIR__ . '/../includes/header.php';
             <?= svgIcon('clock', 15) ?> <span>Slot:</span>
           </label>
           <select id="filterBookingSlot" class="form-control" style="width:auto;min-width:140px;font-size:0.88rem;" onchange="onScheduleFilterChange()">
-            <option value="immediate" selected>⚡ Immediate / ASAP</option>
-            <option value="08:00">08:00 AM</option>
-            <option value="09:00">09:00 AM</option>
-            <option value="10:00">10:00 AM</option>
-            <option value="11:00">11:00 AM</option>
-            <option value="13:00">01:00 PM</option>
-            <option value="14:00">02:00 PM</option>
-            <option value="15:00">03:00 PM</option>
-            <option value="16:00">04:00 PM</option>
-            <option value="17:00">05:00 PM</option>
+            <option value="" selected>Choose a time</option>
+            <?php foreach (BookingService::STANDARD_SLOTS as $slot): ?>
+            <option value="<?= e($slot) ?>"><?= e(date('h:i A', strtotime($slot))) ?></option>
+            <?php endforeach; ?>
           </select>
         </div>
       </div>
@@ -384,7 +382,7 @@ include __DIR__ . '/../includes/header.php';
             Confirm Service Location &amp; Provider Terms
           </h3>
 
-          <div id="step2ValidationAlert" class="alert alert-danger" style="display:none;margin-bottom:1.25rem;"></div>
+          <div id="step2ValidationAlert" class="alert alert-danger alert-persistent" style="display:none;margin-bottom:1.25rem;"></div>
 
           <!-- Selected Appointment Recap -->
           <div class="card mb-4" style="padding:1rem 1.25rem;background:var(--bg-secondary);border:1px solid var(--border);">
@@ -413,7 +411,7 @@ include __DIR__ . '/../includes/header.php';
               <button type="button" class="btn btn-ghost btn-sm" onclick="changeSelectedService()">Change Service</button>
             </div>
             <input type="hidden" id="inputCategory" name="category_id" value="<?= $preCatId ?: '' ?>">
-            <div id="serviceSelectionAlert" class="alert alert-warning" style="display:<?= $preCatId ? 'none' : 'block' ?>;margin-top:.75rem">Choose a service in the search filter, then select a worker who offers it.</div>
+            <div id="serviceSelectionAlert" class="alert alert-warning alert-persistent" style="display:<?= $preCatId ? 'none' : 'block' ?>;margin-top:.75rem">Choose a service in the search filter, then select a worker who offers it.</div>
           </div>
 
           <!-- 2. Job Description -->
@@ -471,6 +469,10 @@ include __DIR__ . '/../includes/header.php';
             <small style="color:var(--text-muted);font-size:0.75rem;margin-top:6px;display:block;">
               Service is restricted to Bacolod City. Drop a pin on the map or enter your street and barangay.
             </small>
+            <label style="display:block;margin:1rem 0;color:var(--text-secondary)">
+              <input type="checkbox" name="destination_confirmed" value="1">
+              I confirm the map pin is the exact service destination. Without an exact pin, arrival requires customer or administrator confirmation.
+            </label>
           </div>
 
           <!-- 5. Provider Terms & Service Policy -->
@@ -480,7 +482,7 @@ include __DIR__ . '/../includes/header.php';
             </div>
             <ul style="margin:0;padding-left:1.25rem;font-size:0.8rem;color:var(--text-secondary);line-height:1.6;">
               <li>Labor rate is listed at <strong id="termsHourlyRate">₱0.00 / hour</strong>.</li>
-              <li>A 2-hour minimum appointment is applied to ensure full completion of repair work.</li>
+              <li>Minimum billing is <strong><span id="termsMinimumHours">—</span> hours</strong>, as configured by this worker. Your selected work duration determines the reserved appointment interval.</li>
               <li>Service address must be strictly within the <strong>Bacolod City boundary</strong>.</li>
               <li>Payment method is <strong>Cash upon satisfactory job completion</strong>.</li>
             </ul>
@@ -570,14 +572,10 @@ include __DIR__ . '/../includes/header.php';
                 <label for="estimatedDurationSelect" style="font-weight:600;font-size:0.85rem;margin-bottom:4px;display:block;">
                   Estimated Job Duration *
                 </label>
-                <select id="estimatedDurationSelect" name="duration_hours" class="form-control" style="font-weight:600;font-size:0.95rem;" onchange="updateCostBreakdown()">
-                  <option value="1">1 hour</option>
-                  <option value="2" selected>2 hours (Recommended)</option>
-                  <option value="3">3 hours</option>
-                  <option value="4">4 hours (Half Day)</option>
-                  <option value="5">5 hours</option>
-                  <option value="6">6 hours</option>
-                  <option value="8">8 hours (Full Day)</option>
+                <select id="estimatedDurationSelect" name="duration_hours" class="form-control" style="font-weight:600;font-size:0.95rem;" onchange="bookingDurationChanged()">
+                  <?php for ($hours = 1; $hours <= 8; $hours++): ?>
+                  <option value="<?= $hours ?>" <?= (string)($hours) === (is_string($_POST['duration_hours'] ?? null) ? $_POST['duration_hours'] : '2') ? 'selected' : '' ?>><?= $hours ?> hour<?= $hours > 1 ? 's' : '' ?></option>
+                  <?php endfor; ?>
                 </select>
                 <small style="font-size:0.72rem;color:var(--text-muted);display:block;margin-top:3px;">
                   Select expected work duration. Final billing reflects agreed work.
@@ -588,7 +586,7 @@ include __DIR__ . '/../includes/header.php';
                 <div style="font-size:0.75rem;color:var(--text-muted);text-transform:uppercase;font-weight:600;">Worker Hourly Rate</div>
                 <div id="costWorkerRate" style="font-size:1.25rem;font-weight:700;color:var(--text-primary);margin-top:2px;">₱0.00 / hr</div>
                 <div id="costMinChargeNotice" style="font-size:0.75rem;color:var(--text-muted);margin-top:2px;">
-                  2.0 hrs minimum billing (₱0.00 min)
+                  Worker-configured minimum billing
                 </div>
               </div>
             </div>
@@ -607,7 +605,7 @@ include __DIR__ . '/../includes/header.php';
             <div style="display:flex;justify-content:space-between;padding:0.75rem 1rem;background:var(--bg-card);border-bottom:1px solid var(--border);font-size:0.88rem;">
               <span style="color:var(--text-secondary);">
                 Estimated Labor Cost
-                <span id="calcMinTag" style="display:none;margin-left:6px;font-size:0.72rem;padding:2px 6px;background:rgba(245,158,11,0.15);color:#D97706;border-radius:4px;font-weight:600;">2-hr Minimum Applied</span>
+                <span id="calcMinTag" style="display:none;margin-left:6px;font-size:0.72rem;padding:2px 6px;background:rgba(245,158,11,0.15);color:#D97706;border-radius:4px;font-weight:600;">Minimum Applied</span>
               </span>
               <span id="calcRowLabor" style="font-weight:600;color:var(--text-primary);">₱0.00</span>
             </div>

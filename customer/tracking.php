@@ -14,7 +14,7 @@ $stmt = $pdo->prepare("
                wp.avg_rating,
                0.00
            ) AS avg_rating,
-           wp.hourly_rate
+           b.hourly_rate_snapshot AS hourly_rate
     FROM bookings b
     JOIN categories c ON b.category_id = c.id
     JOIN users u ON b.worker_id = u.id
@@ -26,9 +26,15 @@ $booking = $stmt->fetch();
 
 $trackingEligible = false;
 $manualArrivalRequest = null;
+$arrivalRequestState = '';
 if ($booking) {
+  $arrivalStateStmt = $pdo->prepare('SELECT id,status FROM booking_arrival_requests WHERE booking_id=? ORDER BY id DESC LIMIT 1');
+  $arrivalStateStmt->execute([$bookingId]);
+  $arrivalState = $arrivalStateStmt->fetch();
+  $arrivalRequestState = $arrivalState ? $arrivalState['id'] . ':' . $arrivalState['status'] : '';
   $trackingEligible = $booking['status'] === 'accepted'
     && !empty($booking['travel_started_at'])
+    && !empty($booking['travel_started_at_ms'])
     && empty($booking['proposed_time'])
     && (bool)$booking['worker_active'];
   if ($trackingEligible) {
@@ -308,7 +314,8 @@ window.addEventListener('pagehide', () => {
     <input type="hidden" name="id" value="<?= (int)$bookingId ?>">
     <input type="hidden" name="request_id" value="<?= (int)$manualArrivalRequest['id'] ?>">
     <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
-    <button type="submit" class="btn <?= $action === 'approve_manual_arrival' ? 'btn-primary' : 'btn-ghost' ?>"><?= e($label) ?></button>
+    <input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$bookingId ?>">
+    <button type="submit" class="btn <?= $action === 'approve_manual_arrival' ? 'btn-primary' : 'btn-ghost' ?>" data-confirm="<?= $action === 'approve_manual_arrival' ? 'Confirm the worker is physically at your service address?' : 'Dispute this arrival request? The booking will remain accepted.' ?>"><?= e($label) ?></button>
   </form>
   <?php endforeach; ?>
 </div>
@@ -331,6 +338,8 @@ window.addEventListener('pagehide', () => {
     left: 50%;
     transform: translateX(-50%);
     width: min(580px, calc(100% - 2rem));
+    max-height: calc(100% - 220px);
+    overflow-y: auto;
     background: var(--bg-card);
     border: 1px solid var(--border);
     border-radius: var(--radius-xl, 20px);
@@ -615,13 +624,16 @@ window.addEventListener('pagehide', () => {
         <div style="font-size:0.72rem;text-transform:uppercase;color:var(--text-muted);font-weight:700;letter-spacing:0.04em;">
           <?= $currentKey === 'accepted' ? 'Worker Travel Location' : 'Current Job Status' ?>
         </div>
-        <div style="display:flex;align-items:baseline;gap:0.5rem;margin-top:2px;">
+        <div style="display:flex;align-items:baseline;gap:0.5rem;margin-top:2px;flex-wrap:wrap;">
           <?php if ($currentKey === 'accepted'): ?>
             <span style="font-size:1.1rem;font-weight:800;color:var(--color-primary);" id="trackingState" role="status" aria-live="polite">Waiting for first location…</span>
             <span style="font-size:0.82rem;color:var(--text-secondary);font-weight:600;" id="distanceValue"><?= $booking['lat'] !== null && $booking['lng'] !== null ? 'Distance available when worker location arrives' : 'Destination coordinates unavailable' ?></span>
+            <small id="trackingFreshness" role="status" style="flex-basis:100%;color:var(--text-secondary)">No fresh GPS update received yet.</small>
+            <small id="trackingConnectionNote" role="status" style="flex-basis:100%;color:var(--text-secondary)">The worker must keep the booking page visible; background or locked-screen updates may be delayed.</small>
+            <button id="customerTrackingRetry" type="button" class="btn btn-ghost btn-sm">Refresh location</button>
           <?php elseif ($currentKey === 'arrived'): ?>
             <span style="font-size:1.15rem;font-weight:700;color:#10B981;display:flex;align-items:center;gap:6px;">
-              <?= svgIcon('pin', 18) ?> Worker reported arrival · not GPS-verified
+              <?= svgIcon('pin', 18) ?> <?= ($booking['arrival_method'] ?? '') === 'gps' ? 'Arrival GPS-verified' : 'Arrival manually confirmed · not GPS-verified' ?>
             </span>
           <?php elseif ($currentKey === 'in_progress'): ?>
             <span style="font-size:1.15rem;font-weight:700;color:var(--color-primary);display:flex;align-items:center;gap:6px;">
@@ -643,6 +655,7 @@ window.addEventListener('pagehide', () => {
 
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="<?= BASE_URL ?>/assets/js/customer_tracking.js?v=<?= filemtime(__DIR__ . '/../assets/js/customer_tracking.js') ?>"></script>
 <script>
 const BOOKING_ID   = <?= $bookingId ?>;
 const BOOKING_LAT  = <?= $booking['lat'] === null ? 'null' : (float)$booking['lat'] ?>;
@@ -710,15 +723,21 @@ let workerMarker = null;
 let firstWorkerFit = false;
 
 setTimeout(() => map.invalidateSize(), 0);
-window.addEventListener('resize', () => map.invalidateSize());
+window.addEventListener('resize', () => { map.invalidateSize(); if (workerMarker) requestAnimationFrame(fitTrackingView); });
 
 // ── Recenter ──
 const recenterMap = () => {
+  fitTrackingView();
+};
+function fitTrackingView() {
   if (!workerMarker) return;
   const wp = workerMarker.getLatLng();
-  if (hasServiceCoordinates) map.fitBounds([[BOOKING_LAT, BOOKING_LNG], [wp.lat, wp.lng]], { padding: [80, 80], maxZoom: 16 });
+  const area = document.getElementById('trackMap').getBoundingClientRect();
+  const sheet = document.querySelector('.tracking-bottom-sheet')?.getBoundingClientRect();
+  const bottom = Math.min(Math.max(0,area.height-160),Math.max(80,sheet ? area.bottom-sheet.top+24 : 80));
+  if (hasServiceCoordinates) map.fitBounds([[BOOKING_LAT, BOOKING_LNG], [wp.lat, wp.lng]], { paddingTopLeft:[36,76],paddingBottomRight:[36,bottom],maxZoom:16,animate:false });
   else map.setView([wp.lat, wp.lng], 15);
-};
+}
 document.getElementById('recenterMap').addEventListener('click', recenterMap);
 
 // ── Utilities ──
@@ -731,15 +750,6 @@ function haversine(lat1, lng1, lat2, lng2) {
 function formatDistance(km) {
   if (km < 1) return Math.round(km * 1000) + ' m';
   return km.toFixed(1) + ' km';
-}
-
-function timeAgo(dateStr) {
-  if (!dateStr) return '';
-  const diff = Math.floor((Date.now() - new Date(dateStr.replace(' ', 'T')).getTime()) / 1000);
-  if (diff < 5) return 'just now';
-  if (diff < 60) return diff + 's ago';
-  if (diff < 3600) return Math.floor(diff / 60) + 'm ago';
-  return Math.floor(diff / 3600) + 'h ago';
 }
 
 // ── Smooth marker animation ──
@@ -772,212 +782,81 @@ function updateDistance(wLat, wLng) {
   distVal.textContent = formatDistance(dist) + ' straight-line';
 }
 
-// ── Live badge ──
-const liveBadge = document.getElementById('liveBadge');
-const liveBadgeText = document.getElementById('liveBadgeText');
-function updateBadge(state, updatedAt) {
-  if (!liveBadge) return;
-  liveBadge.classList.remove('live', 'stale');
-  const locationAgeMs = updatedAt ? Date.now() - new Date(updatedAt.replace(' ', 'T')).getTime() : Infinity;
-  if (state === 'live' && locationAgeMs > 60000) state = 'stale';
-  if (state === 'live') {
-    liveBadge.classList.add('live');
-    liveBadgeText.textContent = 'LIVE · ' + timeAgo(updatedAt);
-  } else if (state === 'stale') {
-    liveBadge.classList.add('stale');
-    liveBadgeText.textContent = 'Last seen · ' + timeAgo(updatedAt);
-  } else if (state === 'waiting') {
-    liveBadgeText.textContent = 'Waiting for location…';
-  } else if (state === 'ended') {
-    liveBadgeText.textContent = 'Tracking ended';
-  } else if (state === 'error') {
-    liveBadgeText.textContent = 'Connection lost';
-  }
+// One controller drives the existing map; no map reinitialization during polling.
+const workerDisplayName = <?= json_encode((string)$booking['worker_name'], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+function clearWorkerLocation() {
+  if (animFrame) cancelAnimationFrame(animFrame);
+  animFrame = null;
+  if (workerMarker) map.removeLayer(workerMarker);
+  workerMarker = null;
 }
-
-// ── State ──
-const trackingState = document.getElementById('trackingState');
-let locationTimer = null;
-let statusTimer = null;
-let locationController = null;
-let locationFailures = 0;
-let statusFailures = 0;
-let requestSequence = 0;
-let locationInFlight = false;
-let statusInFlight = false;
-let trackingActive = true;
-let currentBookingStatus = <?= json_encode($booking['status']) ?>;
-let currentTravelStarted = true;
-let lastLocationUpdatedAt = null;
-let lastWorkerState = null;
-let pageVisible = true;
-
-// ── Worker location update ──
-function setWorkerLocation(lat, lng, state, updatedAt) {
-  const isLive = state === 'live';
-  const iconChanged = lastWorkerState !== state;
-  lastWorkerState = state;
-
+function setWorkerLocation(result) {
   if (!workerMarker) {
-    workerMarker = L.marker([lat, lng], { icon: makeWorkerIcon(state) }).addTo(map);
-    // Auto-fit to show both markers on first appearance
+    workerMarker = L.marker([result.lat,result.lng], {icon:makeWorkerIcon('live')}).addTo(map);
     if (hasServiceCoordinates && !firstWorkerFit) {
       firstWorkerFit = true;
-      map.fitBounds([[BOOKING_LAT, BOOKING_LNG], [lat, lng]], { padding: [80, 80], maxZoom: 16 });
+      requestAnimationFrame(fitTrackingView);
     }
   } else {
-    // Smooth slide to new position
-    smoothMoveMarker(workerMarker, lat, lng, 800);
-    if (iconChanged) workerMarker.setIcon(makeWorkerIcon(state));
+    const previous = workerMarker.getLatLng();
+    if (previous.lat !== result.lat || previous.lng !== result.lng) smoothMoveMarker(workerMarker,result.lat,result.lng,800);
   }
-
-  const ago = timeAgo(updatedAt);
-  lastLocationUpdatedAt = updatedAt;
-  const label = isLive ? 'Live location' : 'Last known location';
-  workerMarker.bindPopup('<strong><?= addslashes(svgIcon("wrench", 14)) ?> <?= addslashes($booking['worker_name']) ?> · ' + label + '</strong><br>' + ago);
-  
-  if (trackingState) {
-    trackingState.textContent = isLive ? 'On the way' : 'Last known location';
-  }
-  updateDistance(lat, lng);
-  updateBadge(state, updatedAt);
+  const popup = document.createElement('span');
+  popup.textContent = workerDisplayName + ' · Authorized live location';
+  workerMarker.bindPopup(popup);
+  updateDistance(result.lat,result.lng);
 }
-
-// ── Page visibility ──
-document.addEventListener('visibilitychange', () => {
-  pageVisible = !document.hidden;
-  if (pageVisible && trackingActive) {
-    // Immediately poll when user returns to tab
-    if (locationTimer) clearTimeout(locationTimer);
-    if (statusTimer) clearTimeout(statusTimer);
-    locationFailures = Math.min(locationFailures, 1); // Reset backoff
-    statusFailures = Math.min(statusFailures, 1);
-    pollLocation();
-    pollBookingStatus();
+function ageText(ms) {
+  if (ms === null || !Number.isFinite(ms)) return '';
+  const seconds = Math.max(0,Math.floor(ms/1000));
+  return seconds < 5 ? 'just now' : seconds < 60 ? seconds+'s ago' : seconds < 3600 ? Math.floor(seconds/60)+'m ago' : Math.floor(seconds/3600)+'h ago';
+}
+function renderTrackingState(state,details) {
+  const badge = document.getElementById('liveBadge');
+  const badgeText = document.getElementById('liveBadgeText');
+  const label = document.getElementById('trackingState');
+  const freshness = document.getElementById('trackingFreshness');
+  const connection = document.getElementById('trackingConnectionNote');
+  const distance = document.getElementById('distanceValue');
+  badge?.classList.remove('live','stale');
+  if (state !== 'live') {
+    clearWorkerLocation();
+    if (distance) distance.textContent = state === 'ended' ? 'Tracking ended' : 'Distance unavailable until a valid GPS update';
   }
+  if (state === 'live') {
+    badge?.classList.add('live');
+    if (badgeText) badgeText.textContent = 'LIVE · '+ageText(details.age_ms);
+    if (label) label.textContent = 'On the way · tracking live';
+  } else if (state === 'stale') {
+    badge?.classList.add('stale');
+    if (badgeText) badgeText.textContent = 'Location outdated';
+    if (label) label.textContent = details.message || 'Location outdated. Waiting for a fresh update.';
+  } else {
+    if (badgeText) badgeText.textContent = state === 'ended' ? 'Tracking ended' : state === 'waiting' ? 'Waiting for location…' : 'Location unavailable';
+    if (label) label.textContent = details.message || 'Waiting for first location…';
+  }
+  if (freshness) freshness.textContent = details.updated_at
+    ? 'Last successful update '+ageText(details.age_ms)+(Number.isFinite(details.accuracy_m)?' · Accuracy ±'+Math.round(details.accuracy_m)+' m':'')
+    : 'No fresh GPS update received yet.';
+  if (connection) connection.textContent = details.statusError
+    ? 'Booking status refresh is delayed; retrying safely.'
+    : 'The worker must keep the booking page visible; background tabs or a locked screen may delay updates.';
+}
+window.FixItCustomerGPS = FixItCustomerTracking.start({
+  bookingId: BOOKING_ID,
+  travelSessionMs: <?= (int)$booking['travel_started_at_ms'] ?>,
+  bookingStatus: <?= json_encode($booking['status']) ?>,
+  requestState: <?= json_encode($arrivalRequestState) ?>,
+  endpoint: <?= json_encode(BASE_URL . '/api/geofence.php') ?>,
+  statusEndpoint: <?= json_encode(BASE_URL . '/api/booking_status.php') ?>,
+  intervalMs: POLL_INTERVAL,
+  maxAccuracy: <?= MAX_ARRIVAL_ACCURACY_METERS ?>,
+  retryElement: document.getElementById('customerTrackingRetry'),
+  onLocation: setWorkerLocation,
+  onState: renderTrackingState,
+  reload: () => location.reload()
 });
-
-// ── Location polling ──
-async function pollLocation() {
-  if (!trackingActive || locationInFlight || !pageVisible) return;
-  locationInFlight = true;
-  const sequence = ++requestSequence;
-  locationController = new AbortController();
-  const timeoutId = setTimeout(() => locationController.abort(), 12000);
-  try {
-    const response = await fetch('<?= BASE_URL ?>/api/geofence.php?action=get&booking_id=' + BOOKING_ID, {
-      cache: 'no-store',
-      signal: locationController.signal
-    });
-    const result = await response.json();
-    if (sequence !== requestSequence) return;
-    if (!response.ok || !result.success) throw new Error(result.error || 'Location request failed.');
-    locationFailures = 0;
-    if (result.state === 'tracking_ended') {
-      trackingActive = false;
-      if (workerMarker) map.removeLayer(workerMarker);
-      workerMarker = null;
-      if (trackingState) trackingState.textContent = 'Tracking ended';
-      const distanceValue = document.getElementById('distanceValue');
-      if (distanceValue) distanceValue.textContent = 'Tracking ended';
-      updateBadge('ended');
-      if (locationTimer) clearTimeout(locationTimer);
-      // Status change — reload to show updated UI
-      setTimeout(() => location.reload(), 2000);
-      return;
-    }
-    if (result.state === 'waiting_for_location') {
-      if (workerMarker) map.removeLayer(workerMarker);
-      workerMarker = null;
-      if (trackingState) trackingState.textContent = 'Waiting for first location…';
-      const distanceValue = document.getElementById('distanceValue');
-      if (distanceValue) {
-        distanceValue.textContent = hasServiceCoordinates
-          ? 'Distance available when worker location arrives'
-          : 'Destination coordinates unavailable';
-      }
-      updateBadge('waiting');
-    } else if (result.state === 'live' || result.state === 'stale') {
-      setWorkerLocation(result.lat, result.lng, result.state, result.updated_at);
-      if (result.state === 'stale' && result.worker_online === false && trackingState) {
-        trackingState.textContent = 'Worker appears offline';
-      }
-    }
-  } catch (error) {
-    locationFailures++;
-    if (trackingState) {
-      trackingState.textContent = locationFailures >= 5
-        ? 'Connection lost. Reload to retry.'
-        : 'Reconnecting…';
-    }
-    if (!workerMarker) {
-      const distanceValue = document.getElementById('distanceValue');
-      if (distanceValue) distanceValue.textContent = 'Distance unavailable until location connection recovers';
-    }
-    if (locationFailures >= 3) updateBadge('error');
-  } finally {
-    clearTimeout(timeoutId);
-    locationController = null;
-    locationInFlight = false;
-    if (trackingActive && locationFailures < 5 && pageVisible) {
-      const backoff = Math.min(POLL_INTERVAL * (2 ** locationFailures), 60000);
-      locationTimer = setTimeout(pollLocation, backoff);
-    }
-  }
-}
-
-// ── Booking status polling ──
-async function pollBookingStatus() {
-  if (!pageVisible || statusInFlight) return;
-  statusInFlight = true;
-  try {
-    const response = await fetch('<?= BASE_URL ?>/api/booking_status.php?id=' + BOOKING_ID, { cache: 'no-store' });
-    const result = await response.json();
-    if (!response.ok || !result.success) throw new Error(result.error || 'Status request failed.');
-    statusFailures = 0;
-    if (result.status !== currentBookingStatus || Boolean(result.travel_started_at) !== currentTravelStarted) {
-      location.reload();
-      return;
-    }
-  } catch (error) {
-    statusFailures++;
-    if (statusFailures >= 5 && trackingState) {
-      trackingState.textContent = 'Status refresh failed. Reload the page.';
-    }
-  } finally {
-    statusInFlight = false;
-    if (statusFailures < 5 && pageVisible) {
-      statusTimer = setTimeout(pollBookingStatus, Math.min(15000 * (2 ** statusFailures), 60000));
-    }
-  }
-}
-
-// ── Periodic badge freshness update ──
-let badgeRefreshTimer = setInterval(() => {
-  if (lastLocationUpdatedAt && lastWorkerState) {
-    if (lastWorkerState === 'live' && Date.now() - new Date(lastLocationUpdatedAt.replace(' ', 'T')).getTime() > 60000) {
-      lastWorkerState = 'stale';
-      if (workerMarker) workerMarker.setIcon(makeWorkerIcon('stale'));
-    }
-    updateBadge(lastWorkerState, lastLocationUpdatedAt);
-    if (lastWorkerState === 'stale' && trackingState) {
-      trackingState.textContent = 'Showing last known location';
-    }
-  }
-}, 5000);
-
-// ── Start ──
-pollLocation();
-statusTimer = setTimeout(pollBookingStatus, 8000);
-
-window.addEventListener('pagehide', () => {
-  trackingActive = false;
-  if (locationTimer) clearTimeout(locationTimer);
-  if (statusTimer) clearTimeout(statusTimer);
-  if (badgeRefreshTimer) clearInterval(badgeRefreshTimer);
-  if (locationController) locationController.abort();
-  if (animFrame) cancelAnimationFrame(animFrame);
-}, { once: true });
+window.addEventListener('pagehide',clearWorkerLocation,{once:true});
 </script>
 <?php endif; ?>
 

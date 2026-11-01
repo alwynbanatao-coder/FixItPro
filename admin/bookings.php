@@ -49,7 +49,7 @@ $totalCount = (int)$countStmt->fetchColumn();
 $totalPages = ceil($totalCount/$limit);
 
 $stmt = $pdo->prepare("
-    SELECT b.*, c.name AS service, c.icon, cu.name AS customer, wu.name AS worker, wp.hourly_rate
+    SELECT b.*, c.name AS service, c.icon, cu.name AS customer, wu.name AS worker, b.hourly_rate_snapshot AS hourly_rate
     FROM bookings b
     JOIN categories c ON b.category_id=c.id
     JOIN users cu ON b.customer_id=cu.id
@@ -62,7 +62,7 @@ $bookings = $stmt->fetchAll();
 
 $arrivalRequestsStmt = $pdo->prepare("
     SELECT ar.id AS request_id, ar.booking_id, ar.reason, ar.gps_failure_details, ar.requested_at,
-           b.status, b.scheduled_at, b.address, cu.name AS customer, wu.name AS worker
+           b.status, b.scheduled_at, b.address, b.destination_confirmed, b.travel_started_at, b.travel_started_at_ms, b.proposed_time, cu.name AS customer, wu.name AS worker
     FROM booking_arrival_requests ar
     JOIN bookings b ON b.id=ar.booking_id
     JOIN users cu ON cu.id=b.customer_id
@@ -87,8 +87,8 @@ window.openOvertimeModal = function(booking) {
     document.getElementById('modalStartedAt').innerText = booking.started_at || 'N/A';
     document.getElementById('modalCompletedAt').innerText = booking.completed_at || 'N/A';
     
-    window.currentRate = parseFloat(booking.hourly_rate || 350.00);
-    document.getElementById('modalHourlyRate').innerText = window.currentRate.toFixed(2);
+    window.currentRate = booking.hourly_rate_snapshot === null ? null : Number(booking.hourly_rate_snapshot);
+    document.getElementById('modalHourlyRate').innerText = booking.hourly_rate_snapshot === null ? 'Unknown — manual evidence required' : window.currentRate.toFixed(2);
 
     let actualHours = 0;
     if (booking.started_at && booking.completed_at) {
@@ -100,13 +100,14 @@ window.openOvertimeModal = function(booking) {
     // Default to capped 8.0 hours
     let defaultHours = 8.0;
     document.getElementById('modalHoursInput').value = defaultHours;
-    document.getElementById('modalPriceInput').value = (defaultHours * window.currentRate).toFixed(2);
-    document.getElementById('modalNotes').value = `Overtime review: actual duration was ${actualHours.toFixed(1)} hrs. Confirmed ${defaultHours} billable hours at ₱${window.currentRate.toFixed(2)}/hr.`;
+    document.getElementById('modalPriceInput').value = booking.hourly_rate_snapshot === null ? '' : (defaultHours * window.currentRate).toFixed(2);
+    document.getElementById('modalNotes').value = window.currentRate === null ? '' : `Billing review: actual duration was ${actualHours.toFixed(1)} hrs. Confirmed ${defaultHours} billable hours at ₱${window.currentRate.toFixed(2)}/hr.`;
 
     document.getElementById('overtimeModal').style.display = 'flex';
 };
 
 window.recalcPrice = function() {
+    if (window.currentRate === null) return;
     let hrs = parseFloat(document.getElementById('modalHoursInput').value) || 0;
     document.getElementById('modalPriceInput').value = (hrs * window.currentRate).toFixed(2);
 };
@@ -131,8 +132,10 @@ window.closeOvertimeModal = function() {
       <div>State: <?= e($request['status']) ?> · Scheduled: <?= e($request['scheduled_at']) ?></div>
       <div>Reason: <?= e($request['reason']) ?></div>
       <div>GPS failure: <?= e($request['gps_failure_details']) ?></div>
+      <div>Exact destination: <?= $request['destination_confirmed'] ? 'Customer-confirmed pin' : 'Unconfirmed — GPS arrival unavailable' ?></div>
+      <div>Travel started: <?= e($request['travel_started_at'] ?? 'Not authorized') ?> · Request: <?= e($request['requested_at']) ?></div>
     </div>
-    <?php if ($request['status'] === 'accepted'): ?>
+    <?php if ($request['status'] === 'accepted' && !empty($request['travel_started_at_ms']) && empty($request['proposed_time'])): ?>
     <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.5rem;max-width:720px">
       <input type="hidden" name="action" value="approve_manual_arrival">
       <input type="hidden" name="id" value="<?= (int)$request['booking_id'] ?>">
@@ -145,6 +148,14 @@ window.closeOvertimeModal = function() {
         <textarea name="independent_evidence" class="form-control" rows="2" required minlength="10"></textarea>
       </label>
       <button type="submit" class="btn btn-primary" data-confirm="Approve manual arrival? This will end precise live tracking and will not mark GPS verification.">Approve manual arrival</button>
+    </form>
+    <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="margin-top:.5rem">
+      <input type="hidden" name="action" value="reject_manual_arrival">
+      <input type="hidden" name="id" value="<?= (int)$request['booking_id'] ?>">
+      <input type="hidden" name="request_id" value="<?= (int)$request['request_id'] ?>">
+      <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+      <label>Reason for rejection<textarea class="form-control" name="resolution_reason" maxlength="2000" rows="2" required></textarea></label>
+      <button type="submit" class="btn btn-secondary" data-confirm="Reject this manual arrival request? The booking will remain accepted.">Reject arrival request</button>
     </form>
     <?php endif; ?>
   </div>
@@ -211,12 +222,14 @@ window.closeOvertimeModal = function() {
         <td>
           <span data-status="<?= $b['status'] ?>"><?= ucwords(str_replace('_', ' ', $b['status'])) ?></span>
           <?php if (!empty($b['requires_admin_review'])): ?>
-            <span class="badge" style="background:rgba(245,158,11,0.2);color:#D97706;border:1px solid #F59E0B;font-size:0.68rem;display:inline-block;margin-top:3px;">Overtime Flagged (&gt;12h)</span>
+            <span class="badge" style="background:rgba(245,158,11,0.2);color:#D97706;border:1px solid #F59E0B;font-size:0.68rem;display:inline-block;margin-top:3px;">Billing Review Required</span>
           <?php endif; ?>
         </td>
         <td style="font-size:.8rem">
+          <?php if ($b['estimated_duration_hours'] !== null): ?><small>Estimated: <?= (int)$b['estimated_duration_hours'] ?> hrs</small><br><?php endif; ?>
+          <?php if ($b['actual_duration_hours'] !== null): ?><small>Actual: <?= number_format((float)$b['actual_duration_hours'], 2) ?> hrs</small><br><?php endif; ?>
           <?php if ($b['duration_hours']): ?>
-            <?= number_format($b['duration_hours'], 1) ?> hrs
+            Billable: <?= number_format($b['duration_hours'], 1) ?> hrs
           <?php elseif ($rawDuration !== null): ?>
             <span style="color:#D97706;font-weight:600;"><?= $rawDuration ?> hrs</span>
           <?php else: ?>
@@ -228,6 +241,8 @@ window.closeOvertimeModal = function() {
             <span style="color:#D97706;font-weight:700;font-size:0.8rem;">Pending Review</span>
           <?php elseif ($b['total_price'] !== null): ?>
             ₱<?= number_format($b['total_price'],2) ?>
+          <?php elseif ($b['estimated_labor_cost'] !== null): ?>
+            Est. ₱<?= number_format($b['estimated_labor_cost'],2) ?>
           <?php else: ?>
             —
           <?php endif; ?>
