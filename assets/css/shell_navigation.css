@@ -1,0 +1,41 @@
+/* Persistent shell feedback for explicitly compatible server-rendered pages. */
+.context-navigation { display:flex; flex-wrap:wrap; gap:.4rem; margin:0 0 1.25rem; padding-bottom:.75rem; border-bottom:1px solid var(--border); }
+.context-navigation a { padding:.6rem .8rem; border-radius:8px; font-size:.875rem; color:var(--text-secondary); }
+.context-navigation a[aria-current="page"] { color:var(--color-primary-text); background:var(--color-primary-bg, rgba(234,88,12,.08)); font-weight:700; }
+.context-navigation a:focus-visible { outline:2px solid var(--color-primary); outline-offset:2px; }
+@media (min-width: 993px) {
+  .has-sidebar .sidebar-toggle { display: inline-flex; align-items: center; justify-content: center; }
+  body.sidebar-compact { --sidebar-w: 76px; }
+  .sidebar-compact .sidebar-header { padding: 0 .65rem; }
+  .sidebar-compact .sidebar-header .nav-logo { width: 52px; overflow: hidden; }
+  .sidebar-compact .sidebar-header img { max-width: 52px; object-fit: contain; }
+  .sidebar-compact .sidebar-nav ul { padding-inline: .5rem; }
+  .sidebar-compact .nav-item { justify-content: center; padding-inline: .5rem; min-height: 44px; }
+  .sidebar-compact .nav-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .sidebar-compact .nav-section-label { height: 1px; margin: .6rem .5rem; padding: 0; overflow: hidden; border-top: 1px solid var(--border); }
+}
+.dashboard-main.is-shell-loading {
+  opacity: 0.72;
+  transition: opacity 140ms ease-out;
+}
+
+.shell-nav-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  color: var(--text-primary);
+}
+
+.shell-nav-status[hidden] { display: none; }
+.shell-nav-status[data-state="error"] { border-color: var(--color-danger); }
+.shell-nav-status a { color: var(--action-primary); font-weight: 600; }
+
+@media (prefers-reduced-motion: reduce) {
+  .dashboard-main.is-shell-loading { transition: none; }
+}

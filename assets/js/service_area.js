@@ -16,6 +16,14 @@
     }
     return inside;
   }
-  root.FixItServiceArea={contains};
+  function addLandOverlay(map, geojson) {
+    if (!geojson?.features?.length) return null;
+    return root.L.geoJSON(geojson, {
+      style: {color: '#EA580C', weight: 2, fillColor: '#EA580C', fillOpacity: 0.07},
+      interactive: false,
+      attribution: 'Land: geoBoundaries / NAMRIA, PSA, OCHA (CC BY 3.0 IGO)'
+    }).addTo(map);
+  }
+  root.FixItServiceArea={contains, addLandOverlay};
   if(typeof module==='object')module.exports={contains};
 })(typeof window==='object'?window:globalThis);

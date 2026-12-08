@@ -21,27 +21,24 @@ $pageTitle = 'Forgot Password';
 include __DIR__ . '/includes/header.php';
 ?>
 
-<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:5rem 1.5rem 2rem;position:relative;overflow:hidden">
-  <div class="hero-bg" style="position:fixed">
-    <div class="hero-orb hero-orb-1" style="opacity:.08"></div>
-    <div class="hero-orb hero-orb-2" style="opacity:.08"></div>
-  </div>
-
-  <div style="width:100%;max-width:440px;position:relative;z-index:1">
-    <div class="text-center mb-3">
-      <a href="<?= BASE_URL ?>/" class="nav-logo" style="display:inline-flex;justify-content:center;margin-bottom:1.5rem">
-        <img src="<?= BASE_URL ?>/assets/uploads/FixitProLogo-removebg-preview.png" alt="FixItPro" style="height: 80px; width: auto; object-fit: contain;">
-      </a>
-      <h1 style="font-size:1.75rem">Reset your password</h1>
-      <p style="margin-top:.375rem">Enter your email to receive a reset link.</p>
+<main class="auth-secondary" id="main-content" tabindex="-1">
+  <aside class="auth-secondary-brand" aria-label="Account recovery">
+    <a href="<?= BASE_URL ?>/"><img src="<?= BASE_URL ?>/assets/uploads/FixitProLogo-removebg-preview.png" alt="FixItPro" class="brand-logo"></a>
+    <h2>Get back to what matters.</h2>
+    <p>Reset your account password securely and continue using FixItPro in Bacolod City.</p>
+  </aside>
+  <div class="auth-secondary-body">
+    <div class="auth-intro">
+      <h1>Reset your password</h1>
+      <p>Enter your email to receive a reset link.</p>
     </div>
 
     <div class="card">
       <?php if ($error): ?>
-      <div class="alert alert-danger"><?= e($error) ?></div>
+      <div class="alert alert-danger" role="alert"><?= e($error) ?></div>
       <?php endif; ?>
       <?php $success = getFlash('success'); if ($success): ?>
-      <div class="alert alert-success"><?= e($success) ?></div>
+      <div class="alert alert-success" role="status"><?= e($success) ?></div>
       <?php endif; ?>
 
       <form method="POST" action="" data-loading>
@@ -60,6 +57,6 @@ include __DIR__ . '/includes/header.php';
       </p>
     </div>
   </div>
-</div>
+</main>
 
 <?php include __DIR__ . '/includes/footer.php'; ?>

@@ -1,52 +1,64 @@
 <?php
 require_once __DIR__ . '/auth.php';
+require_once __DIR__ . '/notification_workflows.php';
 $user = getCurrentUser();
 $role = $user['role'] ?? null;
+$chatModal = !empty($_GET['modal']) && str_ends_with($_SERVER['SCRIPT_NAME'] ?? '', 'chat.php');
+$embeddedTracking = (!empty($trackingModal) || !empty($reviewModal)) && $role === ROLE_CUSTOMER;
+$embeddedChat = $chatModal && in_array($role, [ROLE_CUSTOMER, ROLE_WORKER], true);
 ?>
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
+    <meta name="theme-color" content="#F8FAFC">
+    <meta name="color-scheme" content="light dark">
+    <meta name="base-url" content="<?= e(BASE_URL) ?>">
+    <?php if ($role): ?><meta name="fixitpro-shell-role" content="<?= e($role) ?>"><?php endif; ?>
+    <?php if (!empty($shellModule)): ?><meta name="fixitpro-shell-module" content="<?= e($shellModule) ?>"><?php endif; ?>
     <meta name="description" content="<?= e($pageDescription ?? 'Find and book trusted skilled workers near you for plumbing, electrical, cleaning and more.') ?>">
     <title><?= e(($pageTitle ?? 'Find Skilled Workers') . ' — ' . SITE_NAME) ?></title>
+    <?php if ($embeddedTracking || $embeddedChat): ?><base target="_top"><?php endif; ?>
     <script>
         (function() {
             var theme = localStorage.getItem('sw-theme');
-            if (theme === 'dark') {
-                document.documentElement.setAttribute('data-theme', 'dark');
-            } else {
-                document.documentElement.setAttribute('data-theme', 'light');
-            }
+            var dark = theme === 'dark';
+            document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+            var tc = document.querySelector('meta[name="theme-color"]');
+            if (tc) tc.setAttribute('content', dark ? '#0A0D14' : '#F8FAFC');
         })();
     </script>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
+    <link rel="preconnect" href="https://unpkg.com" crossorigin>
+    <link rel="dns-prefetch" href="https://unpkg.com">
     <link rel="stylesheet" href="<?= BASE_URL ?>/assets/css/main.css?v=<?= filemtime(__DIR__.'/../assets/css/main.css') ?>">
     <link rel="stylesheet" href="<?= BASE_URL ?>/assets/css/enhancements.css?v=<?= filemtime(__DIR__.'/../assets/css/enhancements.css') ?>">
+    <link rel="stylesheet" href="<?= BASE_URL ?>/assets/css/workflow.css?v=<?= filemtime(__DIR__.'/../assets/css/workflow.css') ?>">
+    <link rel="stylesheet" href="<?= BASE_URL ?>/assets/css/phase6_foundation.css?v=<?= filemtime(__DIR__.'/../assets/css/phase6_foundation.css') ?>">
     <?php if ($role): ?>
     <link rel="stylesheet" href="<?= BASE_URL ?>/assets/css/dashboard.css?v=<?= filemtime(__DIR__.'/../assets/css/dashboard.css') ?>">
     <link rel="stylesheet" href="<?= BASE_URL ?>/assets/css/dashboard-enhancements.css?v=<?= filemtime(__DIR__.'/../assets/css/dashboard-enhancements.css') ?>">
     <?php endif; ?>
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/sweetalert2@11/dist/sweetalert2.min.css">
+    <?php if ($role): ?><link rel="stylesheet" href="<?= BASE_URL ?>/assets/css/shell_navigation.css?v=<?= filemtime(__DIR__.'/../assets/css/shell_navigation.css') ?>"><?php endif; ?>
+    <link rel="stylesheet" href="<?= BASE_URL ?>/assets/css/stitch_foundation.css?v=<?= filemtime(__DIR__.'/../assets/css/stitch_foundation.css') ?>">
+    <?php if ($role === ROLE_ADMIN): ?><link rel="stylesheet" href="<?= BASE_URL ?>/assets/css/admin_phase4.css?v=<?= filemtime(__DIR__.'/../assets/css/admin_phase4.css') ?>"><?php endif; ?>
+    <?php if (!$role): ?><link rel="stylesheet" href="<?= BASE_URL ?>/assets/css/public_auth_phase5.css?v=<?= filemtime(__DIR__.'/../assets/css/public_auth_phase5.css') ?>"><?php endif; ?>
+    <link rel="stylesheet" href="<?= BASE_URL ?>/assets/vendor/sweetalert2/sweetalert2.min.css?v=11.26.26">
     <?php require_once __DIR__ . '/svg_icons.php'; ?>
     <?= $extraHead ?? '' ?>
 </head>
-<body class="<?= $role ? 'has-sidebar has-mobile-nav' : '' ?>">
+<body class="<?= ($embeddedTracking || $embeddedChat) ? 'tracking-embedded' . (!empty($reviewModal) ? ' review-embedded' : '') . ($embeddedChat ? ' chat-embedded' : '') : ($role ? 'has-sidebar has-mobile-nav' : '') ?>">
 
-<!-- Global Page Loading Indicator -->
-<div id="pageLoader" class="page-loader" aria-hidden="true">
-    <div class="page-loader-bar"></div>
-    <div class="page-loader-spinner"></div>
-</div>
-
-<?php if (!$role): ?>
+<div id="shellNavProgress" class="shell-nav-progress" aria-hidden="true"></div>
+<?php if ($embeddedTracking || $embeddedChat): ?>
+<main class="tracking-embedded-content <?= $embeddedChat ? 'chat-embedded-content' : '' ?>">
+<?php elseif (!$role): ?>
 <!-- ── Public Navigation ── -->
+<a class="skip-link" href="#main-content">Skip to main content</a>
 <nav class="public-nav" id="mainNav">
     <div class="nav-container">
         <a href="<?= BASE_URL ?>/" class="nav-logo">
-            <img src="<?= BASE_URL ?>/assets/uploads/FixitProLogo-removebg-preview.png" alt="FixItPro" style="height: 56px; width: auto; object-fit: contain;">
+            <img class="brand-logo-original" src="<?= BASE_URL ?>/assets/uploads/FixitProLogo-removebg-preview.png" alt="FixItPro">
         </a>
         <ul class="nav-links" id="navLinks">
             <li><a href="<?= BASE_URL ?>/#services">Services</a></li>
@@ -56,7 +68,7 @@ $role = $user['role'] ?? null;
             <li class="mobile-nav-auth"><a href="<?= BASE_URL ?>/register.php" class="btn btn-primary btn-sm" style="width:100%;text-align:center;">Get Started</a></li>
         </ul>
         <div class="nav-actions">
-            <button class="icon-btn theme-toggle" id="themeToggle" aria-label="Toggle light and dark mode" title="Toggle theme">
+            <button type="button" class="icon-btn theme-toggle" id="themeToggle" aria-label="Switch to dark theme" aria-pressed="false" title="Toggle theme">
                 <svg id="themeIconMoon" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
                     <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
                 </svg>
@@ -67,37 +79,38 @@ $role = $user['role'] ?? null;
             <a href="<?= BASE_URL ?>/login.php" class="btn btn-ghost">Log In</a>
             <a href="<?= BASE_URL ?>/register.php" class="btn btn-primary">Get Started</a>
         </div>
-        <button class="nav-toggle" id="navToggle" aria-label="Toggle menu" aria-expanded="false">
+        <button class="nav-toggle" id="navToggle" aria-label="Toggle menu" aria-controls="navLinks" aria-expanded="false">
             <span></span><span></span><span></span>
         </button>
     </div>
 </nav>
 <?php else: ?>
 <!-- ── Dashboard: Sidebar + Top Bar ── -->
+<a href="#main-content" class="skip-link">Skip to main content</a>
 <?php include __DIR__ . '/sidebar.php'; ?>
 <div class="dashboard-wrapper">
     <header class="topbar">
-        <button class="sidebar-toggle" id="sidebarToggle" aria-label="Toggle sidebar" aria-expanded="false">
+        <div class="topbar-location"><button type="button" class="sidebar-toggle" id="sidebarToggle" aria-label="Open menu" aria-controls="sidebar" aria-expanded="false">
             <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
                 <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>
             </svg>
-        </button>
+        </button><span class="location-chip"><?= svgIcon('pin', 16) ?> Bacolod City</span></div>
         <div class="topbar-right">
             <?php
             $unread = 0;
             if ($user) {
-                $stmt = getDB()->prepare('SELECT COUNT(*) FROM notifications WHERE user_id=? AND is_read=0');
+                $stmt = getDB()->prepare('SELECT COUNT(*) FROM notifications WHERE user_id=? AND is_read=0 AND ' . visibleNotificationPredicate());
                 $stmt->execute([$user['id']]);
                 $unread = (int)$stmt->fetchColumn();
             }
             ?>
-            <button class="icon-btn notif-btn" id="notifBtn" aria-label="Notifications">
+            <button type="button" class="icon-btn notif-btn" id="notifBtn" aria-label="Notifications<?= $unread > 0 ? ' (' . $unread . ' unread)' : '' ?>">
                 <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
                     <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>
                 </svg>
                 <span class="notif-badge" id="notifBadge" style="<?= $unread > 0 ? '' : 'display:none;' ?>"><?= $unread ?></span>
             </button>
-            <button class="icon-btn theme-toggle" id="themeToggle" aria-label="Toggle light and dark mode" title="Toggle theme">
+            <button type="button" class="icon-btn theme-toggle" id="themeToggle" aria-label="Switch to dark theme" aria-pressed="false" title="Toggle theme">
                 <svg id="themeIconMoon" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
                     <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
                 </svg>
@@ -116,20 +129,13 @@ $role = $user['role'] ?? null;
             </div>
         </div>
     </header>
-    <main class="dashboard-main">
-        <?php if ($user && empty($user['email_verified_at']) && $role !== 'admin'): ?>
-        <div class="alert alert-warning alert-persistent" role="alert" style="margin:0 0 1rem;display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;">
-            <div>Please verify your email before booking or going online.</div>
-            <form method="POST" action="<?= BASE_URL ?>/resend-verification.php" style="margin:0">
-                <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
-                <button type="submit" class="btn btn-sm btn-primary">Resend verification email</button>
-            </form>
-        </div>
-        <?php endif; ?>
 <?php endif; ?>
 
 <script src="<?= BASE_URL ?>/assets/js/app.js?v=<?= filemtime(__DIR__.'/../assets/js/app.js') ?>" defer></script>
-<script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+<?php if ($role && !$embeddedTracking && !$embeddedChat): ?>
+<script src="<?= BASE_URL ?>/assets/js/shell_navigation.js?v=<?= filemtime(__DIR__.'/../assets/js/shell_navigation.js') ?>" defer></script>
+<?php endif; ?>
+<script src="<?= BASE_URL ?>/assets/vendor/sweetalert2/sweetalert2.all.min.js?v=11.26.26" defer></script>
 <script>
 // Global Image Lightbox
 function viewImage(url, title = 'Image View') {
@@ -144,6 +150,14 @@ function viewImage(url, title = 'Image View') {
             color: 'var(--text-primary)',
             showConfirmButton: false,
             showCloseButton: true,
+            showClass: {
+                popup: 'swal2-modal-scale-in',
+                backdrop: 'swal2-backdrop-smooth-in'
+            },
+            hideClass: {
+                popup: 'swal2-modal-scale-out',
+                backdrop: 'swal2-backdrop-smooth-out'
+            },
             customClass: {
                 image: 'swal2-lightbox-img'
             }
@@ -156,13 +170,31 @@ function viewImage(url, title = 'Image View') {
 <style>
 .swal2-lightbox-img { max-height: 80vh !important; object-fit: contain; border-radius: var(--radius-md); }
 </style>
+<script>
+window.APP_BASE_URL = <?= json_encode(BASE_URL, JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
+</script>
 <?php if ($role): ?>
 <script>
-window.APP_BASE_URL = <?= json_encode(BASE_URL, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
 window.APP_CSRF_TOKEN = <?= json_encode(csrf()) ?>;
+window.APP_USER_ROLE = <?= json_encode($role) ?>;
 </script>
+<?php if (!$embeddedTracking): ?>
 <script>
-window.FIXITPRO_NOTIFICATIONS = <?= json_encode(['latest_id'=>(int)(getDB()->query('SELECT COALESCE(MAX(id),0) FROM notifications WHERE user_id='.(int)$user['id'])->fetchColumn())]) ?>;
+window.FIXITPRO_NOTIFICATIONS = <?= json_encode(['latest_id'=>(int)(getDB()->query('SELECT COALESCE(MAX(id),0) FROM notifications WHERE user_id='.(int)$user['id'].' AND '.visibleNotificationPredicate())->fetchColumn())]) ?>;
 </script>
 <script src="<?= BASE_URL ?>/assets/js/notification_center.js?v=<?= filemtime(__DIR__ . '/../assets/js/notification_center.js') ?>" defer></script>
+<?php endif; ?>
+<?php endif; ?>
+<?php if ($role && !$embeddedTracking && !$embeddedChat): ?>
+    <main class="dashboard-main" id="main-content" tabindex="-1">
+        <?php include __DIR__ . '/context_navigation.php'; ?>
+        <?php if ($user && empty($user['email_verified_at']) && $role !== 'admin'): ?>
+        <div class="alert alert-warning alert-persistent" role="alert" style="margin:0 0 1rem;display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;">
+            <div>Please verify your email before booking or going online.</div>
+            <form method="POST" action="<?= BASE_URL ?>/resend-verification.php" style="margin:0">
+                <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+                <button type="submit" class="btn btn-sm btn-primary">Resend verification email</button>
+            </form>
+        </div>
+        <?php endif; ?>
 <?php endif; ?>

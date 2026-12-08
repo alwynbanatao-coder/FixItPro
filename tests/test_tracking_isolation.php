@@ -1,6 +1,8 @@
 <?php
 ob_start();
 require_once __DIR__.'/test_guard.php';
+require_once __DIR__.'/legacy_test_isolation.php';
+legacyTestSessions('isolation35');
 require_once __DIR__.'/../includes/auth.php';
 require_once __DIR__.'/../includes/classes/BookingService.php';
 $pdo=getDB();
@@ -19,7 +21,9 @@ if (($argv[1]??'')==='control') {
 $checks=0;
 function tcheck(bool $ok,string $label): void { global $checks;if(!$ok)throw new RuntimeException('FAIL: '.$label);$checks++;echo "PASS: $label\n"; }
 function treject(callable $fn): bool { try{$fn();return false;}catch(DomainException $e){return true;} }
+$baselineRows=legacyTestSnapshot($pdo);$baselineTriggers=legacyTestTriggers($pdo);$cleaned=false;
 $tag=bin2hex(random_bytes(5));$ids=[];
+register_shutdown_function(static function()use($pdo,$tag,$baselineRows,$baselineTriggers,&$cleaned){if(!$cleaned)legacyTestCleanup($pdo,'isolation35',$tag,$baselineRows,$baselineTriggers);});
 foreach (['worker'=>'worker','other_worker'=>'worker','a'=>'customer','b'=>'customer','stranger'=>'customer','admin'=>'admin'] as $key=>$role) {
     $pdo->prepare('INSERT INTO users(name,email,password,role,is_active,is_verified,email_verified_at) VALUES (?,?,?,?,1,1,NOW())')->execute(['Isolation Synthetic '.ucfirst($key),"isolation35-$tag-$key@example.test",password_hash('SyntheticPass123!',PASSWORD_DEFAULT),$role]);$ids[$key]=(int)$pdo->lastInsertId();
     if ($role==='worker') $pdo->prepare('INSERT INTO worker_profiles(user_id,is_available,hourly_rate) VALUES (?,1,500)')->execute([$ids[$key]]);
@@ -43,7 +47,7 @@ function newPort(): int {$socket=stream_socket_server('tcp://127.0.0.1:0');$port
 function handle35(string $base,string $path,?string $sid=null,?array $payload=null,bool $json=false) {
     $c=curl_init($base.$path);$headers=['Accept: application/json'];if($json)$headers[]='Content-Type: application/json';
     curl_setopt_array($c,[CURLOPT_RETURNTRANSFER=>true,CURLOPT_FOLLOWLOCATION=>false,CURLOPT_TIMEOUT=>15,CURLOPT_HTTPHEADER=>$headers]);
-    if($sid)curl_setopt($c,CURLOPT_COOKIE,'PHPSESSID='.$sid);
+    if($sid)curl_setopt($c,CURLOPT_COOKIE,session_name().'='.$sid);
     if($payload!==null)curl_setopt_array($c,[CURLOPT_POST=>true,CURLOPT_POSTFIELDS=>$json?json_encode($payload):http_build_query($payload)]);
     return $c;
 }
@@ -137,3 +141,4 @@ try {
 } finally {
     if($pdo->inTransaction())$pdo->rollBack();foreach($servers as$server)proc_terminate($server);foreach($logs as$log)fclose($log);
 }
+$cleaned=true;legacyTestCleanup($pdo,'isolation35',$tag,$baselineRows,$baselineTriggers);

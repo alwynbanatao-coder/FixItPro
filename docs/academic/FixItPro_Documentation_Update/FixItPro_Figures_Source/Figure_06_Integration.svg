@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1000" viewBox="0 0 1800 1000">
+<rect width="1800" height="1000" fill="white"/>
+<text x="55" y="61" text-anchor="start" font-family="Arial" font-size="31" font-weight="700" fill="#203247">Integration architecture</text>
+<line x1="55" y1="82" x2="1745" y2="82" stroke="#A9BBC9" stroke-width="2"/>
+<text x="55" y="107" text-anchor="start" font-family="Arial" font-size="16" font-weight="400" fill="#536A7E">Internal modules and external services are shown separately</text>
+<rect x="55" y="265" width="350" height="370" rx="14" fill="#EAF3F8" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="73" y="303" text-anchor="start" font-family="Arial" font-size="24" font-weight="700" fill="#255C83">Browser interfaces</text>
+<text x="73" y="341" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Customer</text>
+<text x="73" y="370" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Worker</text>
+<text x="73" y="399" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Administrator</text>
+<text x="73" y="428" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Leaflet map presentation</text>
+<rect x="610" y="230" width="560" height="470" rx="14" fill="#E8F3F0" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="628" y="269" text-anchor="start" font-family="Arial" font-size="25" font-weight="700" fill="#255C83">PHP application and APIs</text>
+<text x="628" y="306" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Authentication and OTP</text>
+<text x="628" y="335" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">DSS recommendation engine</text>
+<text x="628" y="364" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Booking and notifications</text>
+<text x="628" y="393" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Geofence and tracking</text>
+<text x="628" y="422" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Cash Payment Acknowledgment</text>
+<rect x="1360" y="170" width="390" height="215" rx="14" fill="#EAF3F8" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="1378" y="208" text-anchor="start" font-family="Arial" font-size="24" font-weight="700" fill="#255C83">MariaDB</text>
+<text x="1378" y="246" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">31 application tables</text>
+<rect x="1360" y="445" width="390" height="285" rx="14" fill="#FBF1E5" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="1378" y="483" text-anchor="start" font-family="Arial" font-size="24" font-weight="700" fill="#255C83">External services</text>
+<text x="1378" y="520" text-anchor="start" font-family="Arial" font-size="21" font-weight="400" fill="#203247">Browser Geolocation API</text>
+<text x="1378" y="548" text-anchor="start" font-family="Arial" font-size="21" font-weight="400" fill="#203247">Map tile / geocoding service</text>
+<text x="1378" y="576" text-anchor="start" font-family="Arial" font-size="21" font-weight="400" fill="#203247">Configured email transport</text>
+<line x1="405" y1="430" x2="610" y2="430" stroke="#255C83" stroke-width="2"/>
+<polygon points="610.0,430.0 599.5,435.8 599.5,424.2" fill="#255C83"/>
+<text x="507.5" y="426.0" text-anchor="middle" font-family="Arial" font-size="16" font-weight="400" fill="#536A7E">Requests</text>
+<line x1="1170" y1="350" x2="1360" y2="285" stroke="#255C83" stroke-width="2"/>
+<polygon points="1360.0,285.0 1351.9,293.9 1348.2,283.0" fill="#255C83"/>
+<text x="1265.0" y="313.5" text-anchor="middle" font-family="Arial" font-size="16" font-weight="400" fill="#536A7E">SQL</text>
+<line x1="1170" y1="585" x2="1360" y2="585" stroke="#255C83" stroke-width="2"/>
+<polygon points="1360.0,585.0 1349.5,590.8 1349.5,579.2" fill="#255C83"/>
+<text x="1265.0" y="581.0" text-anchor="middle" font-family="Arial" font-size="16" font-weight="400" fill="#536A7E">API / mail</text>
+</svg>

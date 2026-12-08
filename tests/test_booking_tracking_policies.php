@@ -40,8 +40,10 @@ $pdo->exec("
     CREATE TABLE bookings (
         id INTEGER PRIMARY KEY, worker_id INTEGER, customer_id INTEGER, category_id INTEGER,
         scheduled_at TEXT, status TEXT, created_at TEXT, updated_at TEXT, pending_expires_at TEXT,
-        estimated_duration_hours REAL DEFAULT 2
+        estimated_duration_hours REAL DEFAULT 2, travel_buffer_minutes INTEGER DEFAULT 0,
+        accepted_quotation_id INTEGER
     );
+    CREATE TABLE booking_quotations (id INTEGER PRIMARY KEY, estimated_duration_minutes INTEGER);
 ");
 
 $pdo->exec("INSERT INTO users VALUES (7, 'Synthetic worker', 'worker', 1, 1, '2025-01-01 00:00:00')");

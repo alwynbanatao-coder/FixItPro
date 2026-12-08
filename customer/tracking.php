@@ -1,33 +1,78 @@
 <?php
 require_once __DIR__ . '/../includes/auth.php';
 requireLogin(ROLE_CUSTOMER);
+require_once __DIR__ . '/../includes/payment_acknowledgment_view.php';
+require_once __DIR__ . '/../includes/classes/SpecificQuoteTravelService.php';
+require_once __DIR__ . '/../includes/classes/SpecificQuoteAccountabilityService.php';
+require_once __DIR__ . '/../includes/classes/SpecificQuoteSettlementService.php';
+require_once __DIR__ . '/../includes/classes/SpecificQuoteReviewService.php';
+require_once __DIR__ . '/../includes/phase5d_maintenance.php';
+require_once __DIR__ . '/../includes/specific_review_panel.php';
 $user = getCurrentUser();
 $pdo  = getDB();
 
 $bookingId = (int)($_GET['id'] ?? 0);
+$scopeSql = BookingPricing::serviceScopeSql('b', 'c');
 $stmt = $pdo->prepare("
-    SELECT b.*, c.name AS cat_name, c.icon AS cat_icon,
+    SELECT b.*, {$scopeSql} AS cat_name, c.icon AS cat_icon,
            u.name AS worker_name, u.phone AS worker_phone,
            u.is_active AS worker_active,
            COALESCE(
-               (SELECT ROUND(AVG(r.rating), 2) FROM reviews r WHERE r.worker_id = u.id AND r.is_hidden = 0),
+               (SELECT ROUND(AVG(r.rating), 2) FROM reviews r WHERE r.worker_id = u.id AND " . SpecificQuoteReviewService::publishedWorkerReviewSql($pdo, 'r') . "),
                wp.avg_rating,
                0.00
            ) AS avg_rating,
-           b.hourly_rate_snapshot AS hourly_rate
+           (SELECT COUNT(*) FROM reviews r WHERE r.worker_id = u.id AND " . SpecificQuoteReviewService::publishedWorkerReviewSql($pdo, 'r') . ") AS review_count,
+           b.hourly_rate_snapshot AS hourly_rate,
+           EXISTS(SELECT 1 FROM booking_status_history bh
+               WHERE bh.booking_id=b.id AND bh.to_status='cancelled'
+                 AND bh.reason LIKE '%unanswered-response SLA%') AS sla_expired
     FROM bookings b
-    JOIN categories c ON b.category_id = c.id
+    LEFT JOIN categories c ON b.category_id = c.id
     JOIN users u ON b.worker_id = u.id
     JOIN worker_profiles wp ON wp.user_id = u.id
     WHERE b.id = ? AND b.customer_id = ?
 ");
 $stmt->execute([$bookingId, $user['id']]);
 $booking = $stmt->fetch();
+$displayStatus = (string)($booking['status'] ?? '');
+if ($displayStatus === 'cancelled' && !empty($booking['sla_expired'])) $displayStatus = 'expired';
+$displayStatusLabel = ucwords(str_replace('_', ' ', $displayStatus));
+$rebookingUrl = null;
+if ($booking && $displayStatus === 'expired') {
+    if (($booking['booking_model'] ?? 'legacy_hourly') === 'specific_quote') {
+        $requestedServicesStmt = $pdo->prepare('SELECT DISTINCT service_id FROM booking_requested_services WHERE booking_id=? ORDER BY service_id');
+        $requestedServicesStmt->execute([$bookingId]);
+        $requestedServiceIds = array_map('intval', $requestedServicesStmt->fetchAll(PDO::FETCH_COLUMN));
+        $rebookingUrl = BASE_URL . '/customer/discover.php';
+        if ($requestedServiceIds) {
+            $rebookingUrl .= '?' . http_build_query(['services' => implode(',', $requestedServiceIds)]);
+        }
+    } else {
+        $rebookingUrl = BASE_URL . '/customer/book.php';
+        if (!empty($booking['category_id'])) {
+            $rebookingUrl .= '?' . http_build_query(['category' => (int)$booking['category_id']]);
+        }
+    }
+}
 
 $trackingEligible = false;
 $manualArrivalRequest = null;
 $arrivalRequestState = '';
-if ($booking) {
+$completedPayment = null;
+$specificTravelEnabled = $booking && ($booking['booking_model'] ?? 'legacy_hourly') === 'specific_quote' && SpecificQuoteTravelService::enabled($pdo);
+$specificTravelAuth = $specificTravelEnabled ? SpecificQuoteTravelService::latestForBooking($pdo, $bookingId) : null;
+$readinessExpired = $specificTravelAuth !== null && TravelDelayPolicy::readinessExpired($specificTravelAuth, time());
+$originalArrivalSeconds = $specificTravelAuth !== null ? TravelDelayPolicy::originalArrivalSeconds($specificTravelAuth) : null;
+$delayRemedyAvailable = $specificTravelEnabled && SpecificQuoteTravelService::isDeparted($booking)
+  && $specificTravelAuth !== null && TravelDelayPolicy::remedyAvailable($specificTravelAuth, time());
+if ($specificTravelEnabled && SpecificQuoteTravelService::isDeparted($booking) && (bool)$booking['worker_active']) {
+  $trackingEligible = true;
+}
+if ($booking && ($booking['booking_model'] ?? 'legacy_hourly') === 'legacy_hourly') {
+  if ($booking['status'] === 'completed') {
+    $completedPayment = PaymentAcknowledgmentService::getForBooking($pdo, $bookingId);
+  }
   $arrivalStateStmt = $pdo->prepare('SELECT id,status FROM booking_arrival_requests WHERE booking_id=? ORDER BY id DESC LIMIT 1');
   $arrivalStateStmt->execute([$bookingId]);
   $arrivalState = $arrivalStateStmt->fetch();
@@ -37,7 +82,7 @@ if ($booking) {
     && !empty($booking['travel_started_at_ms'])
     && empty($booking['proposed_time'])
     && (bool)$booking['worker_active'];
-  if ($trackingEligible) {
+  if ($trackingEligible || ($booking['status'] === 'arrived' && empty($booking['proposed_time']) && (bool)$booking['worker_active'])) {
     $requestStmt = $pdo->prepare("SELECT id, reason, gps_failure_details, requested_at FROM booking_arrival_requests WHERE booking_id=? AND status='pending' ORDER BY requested_at DESC LIMIT 1");
     $requestStmt->execute([$bookingId]);
     $manualArrivalRequest = $requestStmt->fetch() ?: null;
@@ -45,35 +90,582 @@ if ($booking) {
 }
 
 $pageTitle = 'Track Worker';
+$extraHead = '<link rel="stylesheet" href="' . e(BASE_URL) . '/assets/css/customer_phase2b.css?v=1">';
+$trackingModal = ($_GET['modal'] ?? '') === '1';
+header('Cache-Control: no-store, private');
 include __DIR__ . '/../includes/header.php';
 ?>
 
-<div class="page-header">
+<div class="page-header tracking-page-header">
   <div>
     <h1><?= svgIcon('map', 28) ?> Track Worker</h1>
     <p><?= $booking && $trackingEligible ? 'Booking-specific travel tracking for Booking #' . $bookingId : 'Booking location status' ?></p>
   </div>
   <?php if ($booking): ?>
-  <span id="bookingStatusBadge" data-status="<?= $booking['status'] ?>"><?= ucwords(str_replace('_', ' ', $booking['status'])) ?></span>
+  <span id="booking-status-badge" class="booking-status-badge" data-status="<?= e($displayStatus) ?>" aria-live="polite" aria-atomic="true"><?= e($displayStatusLabel) ?></span>
+  <?php endif; ?>
+  <?php if ($rebookingUrl): ?>
+  <a href="<?= e($rebookingUrl) ?>" class="btn btn-primary btn-sm">Rebook these services</a>
   <?php endif; ?>
 </div>
+
+<?php if ($manualArrivalRequest): ?>
+<div class="card" style="margin:0 auto 1rem;max-width:900px;padding:1rem">
+  <h3>Manual arrival confirmation requested</h3>
+  <p><strong>Worker's reason:</strong> <?= e($manualArrivalRequest['reason']) ?></p>
+  <p><strong>GPS failure details:</strong> <?= e($manualArrivalRequest['gps_failure_details']) ?></p>
+  <p>Confirm only if the worker is physically at your service address. Your confirmation records arrival without GPS and lets the worker proceed to Start Work. If they have not arrived, choose Do not confirm.</p>
+  <?php foreach (['approve_manual_arrival' => 'Confirm arrival', 'reject_manual_arrival' => 'Do not confirm'] as $action => $label): ?>
+  <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:inline-block;margin:.25rem">
+    <input type="hidden" name="action" value="<?= e($action) ?>">
+    <input type="hidden" name="id" value="<?= (int)$bookingId ?>">
+    <input type="hidden" name="request_id" value="<?= (int)$manualArrivalRequest['id'] ?>">
+    <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+    <input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$bookingId ?>">
+    <button type="submit" class="btn <?= $action === 'approve_manual_arrival' ? 'btn-primary' : 'btn-ghost' ?>" data-confirm="<?= $action === 'approve_manual_arrival' ? 'Confirm the worker is physically at your service address?' : 'Decline this request? The worker will be notified.' ?>"><?= e($label) ?></button>
+  </form>
+  <?php endforeach; ?>
+</div>
+<?php endif; ?>
+
+<?php if ($specificTravelEnabled && SpecificQuoteTravelService::isDeparted($booking)): ?>
+<div class="card" style="max-width:900px;margin:0 auto 1rem;padding:1rem;" <?= !$delayRemedyAvailable ? 'data-delay-remedy-pending="1"' : '' ?>>
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:.75rem;flex-wrap:wrap;">
+    <div>
+      <strong><?= $trackingEligible ? 'Specific-Service Travel Active' : 'Specific-Service Travel Unavailable' ?></strong>
+      <span style="font-size:.875rem;color:var(--text-secondary);"> · Worker departure was recorded<?= $specificTravelAuth ? ' (ETA ~' . (int)$specificTravelAuth['estimated_travel_minutes'] . ' min)' : '' ?>. Emergency withdrawal remains available.</span>
+      <?php if ($originalArrivalSeconds !== null): ?>
+        <p style="font-size:.82rem;margin:.4rem 0 0;">Original agreed arrival: <?= e(date('M d, g:i A', $originalArrivalSeconds)) ?>. <span id="specificReportedEta"><?= !empty($specificTravelAuth['reported_expected_arrival_at']) ? 'Latest worker-reported arrival: ' . e(date('M d, g:i A', strtotime((string)$specificTravelAuth['reported_expected_arrival_at']))) . '.' : 'No updated worker estimate reported.' ?></span></p>
+      <?php endif; ?>
+    </div>
+    <details>
+      <summary class="btn btn-outline-danger btn-sm">Emergency / Safety Withdrawal</summary>
+      <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.5rem;margin-top:.5rem;min-width:260px;">
+        <input type="hidden" name="action" value="emergency_withdraw">
+        <input type="hidden" name="id" value="<?= (int)$booking['id'] ?>">
+        <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+        <input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$booking['id'] ?>">
+        <label>Emergency / safety reason (min 10 chars)<textarea class="form-control" name="reason" required minlength="10" maxlength="1000" rows="3"></textarea></label>
+        <button type="submit" class="btn btn-danger btn-sm">Confirm Emergency Withdrawal</button>
+      </form>
+    </details>
+  </div>
+  <div style="margin:.75rem 0;">
+    <?php if ($specificTravelAuth && empty($specificTravelAuth['customer_arrival_confirmed_at'])): ?>
+      <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.5rem;">
+        <input type="hidden" name="action" value="confirm_customer_arrival"><input type="hidden" name="id" value="<?= (int)$bookingId ?>">
+        <input type="hidden" name="csrf_token" value="<?= csrf() ?>"><input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$bookingId ?>">
+        <p style="margin:0;">Confirm only after checking that the worker is physically at the agreed destination. Your confirmation is independent of the worker's GPS or manual report.</p>
+        <?php if (!empty($booking['recipient_name'])): ?>
+          <label><input type="checkbox" name="recipient_checked" value="1" required> I checked with the authorized recipient (<?= e($booking['recipient_name']) ?>) that the worker arrived.</label>
+        <?php endif; ?>
+        <?php if ($specificTravelAuth['worker_arrival_method'] === 'manual'): ?>
+          <p style="margin:0;">Worker requested manual confirmation: <?= e((string)$specificTravelAuth['worker_arrival_reason']) ?>. GPS issue: <?= e((string)$specificTravelAuth['worker_gps_failure']) ?>.</p>
+        <?php endif; ?>
+        <button type="submit" class="btn btn-primary btn-sm">Independently confirm physical arrival</button>
+      </form>
+    <?php else: ?>
+      <p role="status">Your arrival confirmation is recorded. Waiting for the worker's independent confirmation.</p>
+    <?php endif; ?>
+  </div>
+  <?php if ($delayRemedyAvailable): ?>
+    <div id="delayRemedyActions" style="margin-top:.75rem;display:grid;gap:.5rem;">
+      <strong>Arrival is over 30 minutes past the original agreed ETA. Choose what works for you:</strong>
+      <form method="POST" action="<?= BASE_URL ?>/api/booking.php">
+        <input type="hidden" name="action" value="choose_delay_remedy"><input type="hidden" name="delay_choice" value="continue_waiting"><input type="hidden" name="id" value="<?= (int)$bookingId ?>"><input type="hidden" name="csrf_token" value="<?= csrf() ?>"><input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$bookingId ?>">
+        <button type="submit" class="btn btn-secondary btn-sm">Continue waiting</button>
+      </form>
+      <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.4rem;">
+        <input type="hidden" name="action" value="choose_delay_remedy"><input type="hidden" name="delay_choice" value="request_reschedule"><input type="hidden" name="id" value="<?= (int)$bookingId ?>"><input type="hidden" name="csrf_token" value="<?= csrf() ?>"><input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$bookingId ?>">
+        <label>Reason for requesting a mutually agreed new appointment<textarea class="form-control" name="reason" minlength="5" maxlength="1000" required></textarea></label>
+        <button type="submit" class="btn btn-secondary btn-sm">Request rescheduling</button>
+      </form>
+      <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.4rem;">
+        <input type="hidden" name="action" value="choose_delay_remedy"><input type="hidden" name="delay_choice" value="cancel"><input type="hidden" name="id" value="<?= (int)$bookingId ?>"><input type="hidden" name="csrf_token" value="<?= csrf() ?>"><input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$bookingId ?>">
+        <label>Reason for penalty-free cancellation<textarea class="form-control" name="reason" minlength="5" maxlength="1000" required></textarea></label>
+        <button type="submit" class="btn btn-danger btn-sm">Cancel without penalty</button>
+      </form>
+    </div>
+  <?php endif; ?>
+  <?php if ($specificTravelEnabled && SpecificQuoteAccountabilityService::schemaReady($pdo) && $specificTravelAuth && !empty($specificTravelAuth['worker_arrival_confirmed_at'])): ?>
+    <details style="margin-top:.75rem;">
+      <summary class="btn btn-outline-danger btn-sm">Report False Arrival</summary>
+      <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.5rem;margin-top:.5rem;">
+        <input type="hidden" name="action" value="report_false_arrival"><input type="hidden" name="id" value="<?= (int)$booking['id'] ?>">
+        <input type="hidden" name="csrf_token" value="<?= csrf() ?>"><input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$booking['id'] ?>">
+        <?php if (!empty($booking['recipient_name'])): ?>
+          <label><input type="checkbox" name="recipient_consulted" value="1" required> I consulted with <?= e($booking['recipient_name']) ?> before reporting false arrival.</label>
+        <?php endif; ?>
+        <label>False-arrival details (min 10 chars)<textarea class="form-control" name="reason" minlength="10" maxlength="1000" required rows="3"></textarea></label>
+        <button type="submit" class="btn btn-danger btn-sm">Submit False-Arrival Dispute</button>
+      </form>
+    </details>
+  <?php endif; ?>
+</div>
+<?php if (!$delayRemedyAvailable && empty($specificTravelAuth['worker_arrival_confirmed_at']) && $originalArrivalSeconds !== null): ?>
+<script>setTimeout(() => location.reload(), <?= min(2147483647, max(1000, ($originalArrivalSeconds + TravelDelayPolicy::customerRemedyMinutes() * 60 - time()) * 1000 + 1000)) ?>);</script>
+<?php endif; ?>
+<?php endif; ?>
 
 <?php if (!$booking): ?>
 <div class="card" style="text-align:center;padding:4rem 2rem;margin-top:2rem;">
   <div style="font-size:4rem;margin-bottom:1rem;color:var(--color-primary);"><?= svgIcon('pin', 64) ?></div>
-  <h2 style="margin-bottom:0.5rem">No Active Bookings</h2>
-  <p style="color:var(--text-muted);margin-bottom:1.5rem">You don't have any active bookings to track right now.</p>
-  <a href="<?= BASE_URL ?>/customer/book.php" class="btn btn-primary">Book a Service</a>
+  <h2 style="margin-bottom:0.5rem"><?= $bookingId > 0 ? 'Booking unavailable' : 'No Active Bookings' ?></h2>
+  <p style="color:var(--text-muted);margin-bottom:1.5rem"><?= $bookingId > 0 ? 'This booking could not be opened. Check Booking History for bookings available to your account.' : "You don't have any active bookings to track right now." ?></p>
+  <a href="<?= BASE_URL ?>/customer/<?= BookingPricing::specificQuoteEnabled($pdo) ? 'discover.php' : 'book.php' ?>" class="btn btn-primary">Book a Service</a>
+</div>
+<?php elseif (($booking['booking_model'] ?? 'legacy_hourly') === 'specific_quote' && ($booking['status'] ?? '') === 'arrived'): ?>
+<div style="max-width:760px;margin:1.5rem auto 0;">
+  <div class="lifecycle-stepper" aria-label="Booking progress">
+    <div class="lifecycle-step is-done"><span class="lifecycle-step-num">✓</span><span>1. Quotation</span></div>
+    <div class="lifecycle-step is-done"><span class="lifecycle-step-num">✓</span><span>2. Travel &amp; Arrival</span></div>
+    <div class="lifecycle-step is-current"><span class="lifecycle-step-num">3</span><span>3. Safety Check</span></div>
+    <div class="lifecycle-step"><span class="lifecycle-step-num">4</span><span>4. Work &amp; Completion</span></div>
+    <div class="lifecycle-step"><span class="lifecycle-step-num">5</span><span>5. Cash &amp; Review</span></div>
+  </div>
+</div>
+<div class="card" style="max-width:760px;margin:.75rem auto 2rem;padding:1.5rem;">
+  <h2>Mutual Arrival Verified</h2>
+  <p>Both independent confirmations were recorded. Live travel tracking has ended.</p>
+  <?php if ($specificTravelEnabled && $specificTravelAuth && SpecificQuoteTravelService::safetySchemaReady($pdo)): ?>
+    <?php if (empty($specificTravelAuth['customer_safety_acknowledged_at'])): ?>
+      <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.6rem;margin-bottom:1rem;">
+        <input type="hidden" name="action" value="acknowledge_customer_safety">
+        <input type="hidden" name="id" value="<?= (int)$bookingId ?>">
+        <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+        <input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$bookingId ?>">
+        <p style="margin:0;">Confirm that the service area is safe for work to begin. This safety check does not waive your rights or prevent future complaints.</p>
+        <?php if (!empty($booking['recipient_name'])): ?>
+          <label><input type="checkbox" name="recipient_checked" value="1" required> I checked with the authorized recipient (<strong><?= e($booking['recipient_name']) ?></strong>) that the service area is safe.</label>
+        <?php endif; ?>
+        <button type="submit" class="btn btn-primary btn-sm">Acknowledge On-Site Safety</button>
+      </form>
+    <?php elseif (empty($specificTravelAuth['safety_verified_at'])): ?>
+      <p role="status" style="margin-bottom:1rem;">Your safety acknowledgment is recorded. Waiting for the worker's independent safety acknowledgment.</p>
+    <?php else: ?>
+      <div class="alert alert-success" role="status" style="margin-bottom:1rem;">
+        Both parties acknowledged on-site safety. Waiting for the worker to start work.
+      </div>
+    <?php endif; ?>
+  <?php else: ?>
+    <p>Work remains unavailable until mutual safety acknowledgment is enabled.</p>
+  <?php endif; ?>
+  <details style="margin-bottom:1rem;"><summary class="btn btn-outline-danger btn-sm">Report Unsafe Conditions / Emergency Withdrawal</summary>
+    <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.5rem;margin-top:.5rem;">
+      <input type="hidden" name="action" value="emergency_withdraw"><input type="hidden" name="id" value="<?= (int)$bookingId ?>">
+      <input type="hidden" name="csrf_token" value="<?= csrf() ?>"><input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$bookingId ?>">
+      <label>Unsafe condition / emergency reason<textarea class="form-control" name="reason" minlength="10" maxlength="1000" required></textarea></label>
+      <button type="submit" class="btn btn-danger btn-sm">Confirm Emergency Withdrawal</button>
+    </form>
+  </details>
+  <a class="btn btn-secondary btn-sm" href="<?= BASE_URL ?>/quotation_requests.php?id=<?= (int)$bookingId ?>">View accepted quotation</a>
+</div>
+<?php elseif (($booking['booking_model'] ?? 'legacy_hourly') === 'specific_quote' && !$trackingEligible): ?>
+<?php
+  $trStatus = $displayStatus !== '' ? $displayStatus : 'accepted';
+  $trStep = match ($trStatus) {
+    'accepted' => 2,
+    'arrived' => 3,
+    'in_progress' => 4,
+    'completed' => 5,
+    default => 0,
+  };
+?>
+<?php if ($trStep > 0): ?>
+<div style="max-width:760px;margin:1.5rem auto 0;">
+  <div class="lifecycle-stepper" aria-label="Booking progress">
+    <?php foreach ([1=>'1. Quotation', 2=>'2. Travel & Arrival', 3=>'3. Safety Check', 4=>'4. Work & Completion', 5=>'5. Cash & Review'] as $sNum => $sLabel):
+      $sCls = $sNum < $trStep ? 'is-done' : ($sNum === $trStep ? 'is-current' : '');
+    ?>
+      <div class="lifecycle-step <?= $sCls ?>"><span class="lifecycle-step-num"><?= $sNum < $trStep ? '✓' : $sNum ?></span><span><?= e($sLabel) ?></span></div>
+    <?php endforeach ?>
+  </div>
+</div>
+<?php endif; ?>
+<div class="card" style="max-width:760px;margin:.75rem auto 2rem;padding:1.5rem;">
+  <?php
+    $trackingCardTitle = match ($trStatus) {
+      'quotation_pending' => 'Quotation &amp; Acceptance Pending',
+      'accepted' => 'Specific-Service Travel Readiness',
+      'in_progress' => 'Service Execution &amp; Completion',
+      'completed' => 'Service Completed — Settlement &amp; Review',
+      'cancelled' => 'Booking Cancelled',
+      'declined' => 'Quotation Request Declined',
+      'expired' => 'Quotation Request Expired',
+      default => 'Specific-Service Booking Status',
+    };
+  ?>
+  <h2 style="margin-top:0;"><?= $trackingCardTitle ?></h2>
+  <p style="color:var(--text-secondary);margin-bottom:1rem;">
+    Agreed schedule: <strong><?= e(date('M d, Y · g:i A', strtotime((string)$booking['scheduled_at']))) ?></strong> · <?= e($booking['address']) ?>
+  </p>
+  <?php if ($specificTravelEnabled && ($booking['status'] ?? '') === 'accepted'): ?>
+    <?php if ($specificTravelAuth && $specificTravelAuth['status'] === 'requested'): ?>
+      <div class="alert alert-info" role="status" style="margin-bottom:1rem;">
+        Your worker requested readiness confirmation to depart (estimated travel: <strong>~<?= (int)$specificTravelAuth['estimated_travel_minutes'] ?> min</strong>).
+      </div>
+      <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.75rem;margin-bottom:1rem;">
+        <input type="hidden" name="action" value="confirm_travel_readiness">
+        <input type="hidden" name="id" value="<?= (int)$booking['id'] ?>">
+        <input type="hidden" name="auth_id" value="<?= (int)$specificTravelAuth['id'] ?>">
+        <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+        <input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$booking['id'] ?>">
+        <?php if (!empty($booking['recipient_name'])): ?>
+          <label style="display:flex;align-items:center;gap:.5rem;">
+            <input type="checkbox" name="recipient_ready" value="1" required>
+            <span>I confirm that the authorized adult recipient (<strong><?= e($booking['recipient_name']) ?></strong>) is ready at the service location.</span>
+          </label>
+        <?php endif; ?>
+        <button type="submit" class="btn btn-primary">Confirm Worker Readiness for Departure</button>
+      </form>
+      <details style="margin-bottom:1rem;">
+        <summary class="btn btn-ghost btn-sm">Withdraw / Not Ready Yet</summary>
+        <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.5rem;margin-top:.5rem;">
+          <input type="hidden" name="action" value="withdraw_travel_readiness">
+          <input type="hidden" name="id" value="<?= (int)$booking['id'] ?>">
+          <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+          <input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$booking['id'] ?>">
+          <input type="text" class="form-control" name="reason" required minlength="5" maxlength="500" placeholder="Reason you are not ready yet">
+          <button type="submit" class="btn btn-secondary btn-sm">Withdraw Readiness</button>
+        </form>
+      </details>
+    <?php elseif ($specificTravelAuth && $specificTravelAuth['status'] === 'confirmed' && !$readinessExpired): ?>
+      <div class="alert alert-success" role="status" style="margin-bottom:1rem;">
+        Readiness confirmed (ETA ~<?= (int)$specificTravelAuth['estimated_travel_minutes'] ?> min). Waiting for the worker to depart.
+      </div>
+      <details style="margin-bottom:1rem;">
+        <summary class="btn btn-ghost btn-sm">Withdraw Readiness</summary>
+        <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.5rem;margin-top:.5rem;">
+          <input type="hidden" name="action" value="withdraw_travel_readiness">
+          <input type="hidden" name="id" value="<?= (int)$booking['id'] ?>">
+          <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+          <input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$booking['id'] ?>">
+          <input type="text" class="form-control" name="reason" required minlength="5" maxlength="500" placeholder="Reason for withdrawing readiness">
+          <button type="submit" class="btn btn-secondary btn-sm">Withdraw Readiness</button>
+        </form>
+      </details>
+    <?php else: ?>
+      <p style="color:var(--text-muted);margin-bottom:1rem;">
+        <?php if ($readinessExpired): ?>
+          Customer readiness expired before departure. Waiting for the worker to request fresh confirmation.
+        <?php elseif ($specificTravelAuth && in_array($specificTravelAuth['status'], ['invalidated','withdrawn'], true)): ?>
+          Previous travel readiness was <?= e($specificTravelAuth['status']) ?>. Waiting for a fresh readiness request on the appointment day.
+        <?php else: ?>
+          Waiting for the worker to request readiness confirmation on your scheduled appointment day.
+        <?php endif; ?>
+      </p>
+    <?php endif; ?>
+    <details style="margin-bottom:1rem;">
+      <summary class="btn btn-outline-danger btn-sm">Cancel Booking (Pre-departure)</summary>
+      <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.5rem;margin-top:.5rem;">
+        <input type="hidden" name="action" value="cancel">
+        <input type="hidden" name="id" value="<?= (int)$booking['id'] ?>">
+        <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+        <input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$booking['id'] ?>">
+        <label>Cancellation reason<textarea class="form-control" name="reason" required minlength="5" maxlength="1000" rows="3"></textarea></label>
+        <button type="submit" class="btn btn-danger btn-sm">Confirm Pre-Departure Cancel</button>
+      </form>
+    </details>
+  <?php elseif (($booking['status'] ?? '') === 'arrived' && $specificTravelAuth && SpecificQuoteTravelService::safetySchemaReady($pdo)): ?>
+    <div class="alert alert-success" role="status" style="margin-bottom:1rem;">
+      Mutual arrival verified. Live travel tracking has ended.
+    </div>
+    <?php if (empty($specificTravelAuth['customer_safety_acknowledged_at'])): ?>
+      <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.6rem;margin-bottom:1rem;">
+        <input type="hidden" name="action" value="acknowledge_customer_safety">
+        <input type="hidden" name="id" value="<?= (int)$booking['id'] ?>">
+        <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+        <input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$booking['id'] ?>">
+        <p style="margin:0;">Confirm that the service area is safe for work to begin. This safety check does not waive your rights or prevent future complaints.</p>
+        <?php if (!empty($booking['recipient_name'])): ?>
+          <label><input type="checkbox" name="recipient_checked" value="1" required> I checked with the authorized recipient (<strong><?= e($booking['recipient_name']) ?></strong>) that the service area is safe.</label>
+        <?php endif; ?>
+        <button type="submit" class="btn btn-primary btn-sm">Acknowledge On-Site Safety</button>
+      </form>
+    <?php elseif (empty($specificTravelAuth['safety_verified_at'])): ?>
+      <p role="status" style="margin-bottom:1rem;">Your safety acknowledgment is recorded. Waiting for the worker's independent safety acknowledgment.</p>
+    <?php else: ?>
+      <div class="alert alert-success" role="status" style="margin-bottom:1rem;">
+        Both parties acknowledged on-site safety. Waiting for the worker to start work.
+      </div>
+    <?php endif; ?>
+    <details style="margin-bottom:1rem;">
+      <summary class="btn btn-outline-danger btn-sm">Report Unsafe Conditions / Emergency Withdrawal</summary>
+      <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.5rem;margin-top:.5rem;">
+        <input type="hidden" name="action" value="emergency_withdraw">
+        <input type="hidden" name="id" value="<?= (int)$booking['id'] ?>">
+        <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+        <input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$booking['id'] ?>">
+        <label>Unsafe condition / emergency reason (min 10 chars)<textarea class="form-control" name="reason" required minlength="10" maxlength="1000" rows="3"></textarea></label>
+        <button type="submit" class="btn btn-danger btn-sm">Confirm Emergency Withdrawal</button>
+      </form>
+    </details>
+  <?php elseif (($booking['status'] ?? '') === 'in_progress'): ?>
+    <?php if ($specificTravelEnabled && $specificTravelAuth && SpecificQuoteTravelService::completionSchemaReady($pdo) && !empty($booking['accepted_quotation_id'])): ?>
+      <?php $agreedServices = SpecificQuoteTravelService::agreedServices($pdo, (int)$booking['id'], (int)$booking['accepted_quotation_id']); ?>
+      <?php if (($specificTravelAuth['completion_status'] ?? 'none') === 'none'): ?>
+        <div class="alert alert-info" role="status" style="margin-bottom:1rem;">
+          Service is in progress on your agreed quotation services.
+        </div>
+      <?php elseif ($specificTravelAuth['completion_status'] === 'submitted'): ?>
+        <div class="alert alert-info" role="status" style="margin-bottom:1rem;">
+          Your worker submitted an itemized completion report. Review the performed services below and confirm or report any defect.
+        </div>
+        <div style="display:grid;gap:.5rem;margin-bottom:1rem;">
+          <?php foreach ($agreedServices as $svc): ?>
+            <div style="border:1px solid var(--border);border-radius:6px;padding:.5rem;">
+              <strong><?= e($svc['service_name_snapshot']) ?></strong>:
+              <?php
+                $unitPartial = $svc['progress_status'] === 'completed'
+                    && $svc['completion_actual_quantity'] !== null
+                    && (string)$svc['completion_actual_quantity'] !== (string)$svc['approved_quantity'];
+                $fixedPartial = $svc['progress_status'] === 'completed'
+                    && is_string($svc['completion_incomplete_scope'])
+                    && trim($svc['completion_incomplete_scope']) !== '';
+              ?>
+              <span><?= $svc['progress_status'] !== 'completed' ? 'Not completed' : (($unitPartial || $fixedPartial) ? 'Partially completed' : 'Completed') ?></span>
+              <?php if ($unitPartial): ?>
+                <div style="font-size:.82rem;color:var(--text-secondary);">
+                  Completed <?= e((string)$svc['completion_actual_quantity']) ?> of <?= e((string)$svc['approved_quantity']) ?> <?= e($svc['quantity_unit']) ?>.
+                </div>
+              <?php endif; ?>
+              <?php if ($fixedPartial): ?>
+                <div style="font-size:.82rem;color:var(--text-secondary);">Completed scope: <?= e((string)$svc['completion_completed_scope']) ?></div>
+                <div style="font-size:.82rem;color:var(--text-secondary);">Incomplete scope: <?= e((string)$svc['completion_incomplete_scope']) ?></div>
+                <div style="font-size:.82rem;color:var(--text-secondary);">Worker-proposed fixed labor amount for settlement: PHP <?= number_format((float)$svc['completion_fixed_labor_adjustment'], 2) ?>, subject to mutual approval.</div>
+              <?php endif; ?>
+              <?php if (!empty($svc['progress_notes'])): ?>
+                <div style="font-size:.82rem;color:var(--text-secondary);">Note: <?= e((string)$svc['progress_notes']) ?></div>
+              <?php endif; ?>
+            </div>
+          <?php endforeach; ?>
+          <?php if (!empty($specificTravelAuth['worker_completion_notes'])): ?>
+            <div style="font-size:.85rem;">Worker notes: <?= e((string)$specificTravelAuth['worker_completion_notes']) ?></div>
+          <?php endif; ?>
+          <?php if (!empty($booking['proof_image'])): ?>
+            <figure style="margin:0;display:grid;gap:.45rem;justify-items:start;">
+              <img src="<?= BASE_URL ?>/api/serve_document.php?type=proof&amp;id=<?= (int)$booking['id'] ?>" alt="Worker's completion proof photo" loading="lazy" style="display:block;width:min(100%,32rem);max-height:24rem;object-fit:contain;object-position:left center;border:1px solid var(--border);border-radius:8px;background:var(--surface);">
+              <figcaption><a href="<?= BASE_URL ?>/api/serve_document.php?type=proof&amp;id=<?= (int)$booking['id'] ?>" target="_blank" rel="noopener" class="btn btn-ghost btn-sm">Open Completion Evidence Full Size</a></figcaption>
+            </figure>
+          <?php endif; ?>
+        </div>
+        <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.6rem;margin-bottom:1rem;">
+          <input type="hidden" name="action" value="confirm_completion">
+          <input type="hidden" name="id" value="<?= (int)$booking['id'] ?>">
+          <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+          <input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$booking['id'] ?>">
+          <?php if (!empty($booking['recipient_name'])): ?>
+            <label><input type="checkbox" name="recipient_checked" value="1" required> I consulted with the authorized recipient (<strong><?= e($booking['recipient_name']) ?></strong>) regarding the completed work.</label>
+          <?php endif; ?>
+          <button type="submit" class="btn btn-primary btn-sm">Confirm Itemized Job Completion</button>
+        </form>
+        <details style="margin-bottom:1rem;">
+          <summary class="btn btn-outline-danger btn-sm">Dispute Completion / Report Defective Work</summary>
+          <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.5rem;margin-top:.5rem;">
+            <input type="hidden" name="action" value="dispute_completion">
+            <input type="hidden" name="id" value="<?= (int)$booking['id'] ?>">
+            <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+            <input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$booking['id'] ?>">
+            <label>Describe the defect or dispute (min 10 chars)<textarea class="form-control" name="reason" required minlength="10" maxlength="1000" rows="3"></textarea></label>
+            <button type="submit" class="btn btn-danger btn-sm">Submit Completion Dispute</button>
+          </form>
+        </details>
+      <?php elseif ($specificTravelAuth['completion_status'] === 'disputed'): ?>
+        <div class="alert alert-warning" role="status" style="margin-bottom:1rem;">
+          Completion disputed: <?= e((string)$specificTravelAuth['customer_completion_dispute_reason']) ?>. An administrator has been notified.
+        </div>
+      <?php endif; ?>
+    <?php else: ?>
+      <div class="alert alert-info" role="status" style="margin-bottom:1rem;">
+        Service is in progress on your agreed quotation services.
+      </div>
+    <?php endif; ?>
+    <details style="margin-bottom:1rem;">
+      <summary class="btn btn-outline-danger btn-sm">Emergency / Safety Withdrawal</summary>
+      <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.5rem;margin-top:.5rem;">
+        <input type="hidden" name="action" value="emergency_withdraw">
+        <input type="hidden" name="id" value="<?= (int)$booking['id'] ?>">
+        <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+        <input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$booking['id'] ?>">
+        <label>Emergency / safety reason (min 10 chars)<textarea class="form-control" name="reason" required minlength="10" maxlength="1000" rows="3"></textarea></label>
+        <button type="submit" class="btn btn-danger btn-sm">Confirm Emergency Withdrawal</button>
+      </form>
+    </details>
+  <?php elseif (($booking['status'] ?? '') === 'completed'): ?>
+    <div class="alert alert-success" role="status" style="margin-bottom:1rem;">
+      Mutual job completion confirmed.
+    </div>
+  <?php elseif (($booking['status'] ?? '') === 'quotation_pending'): ?>
+    <p style="color:var(--text-secondary);margin-bottom:1.25rem;">
+      This request is waiting for quotation publication and acceptance. Travel tracking becomes available after you accept a quotation and the worker departs on your appointment day.
+    </p>
+  <?php elseif (in_array(($booking['status'] ?? ''), ['cancelled','declined','expired'], true)): ?>
+    <p style="color:var(--text-muted);margin-bottom:1.25rem;">
+      This booking is <?= e(str_replace('_', ' ', $displayStatus)) ?> and live travel tracking is no longer active.
+    </p>
+  <?php else: ?>
+    <p style="color:var(--text-muted);margin-bottom:1.25rem;">
+      Live travel tracking is not active for this booking right now.
+    </p>
+  <?php endif; ?>
+  <?php if ($specificTravelEnabled && SpecificQuoteSettlementService::schemaReady($pdo) && in_array(($booking['status'] ?? ''), ['completed','in_progress','cancelled'], true) && !empty($booking['accepted_quotation_id'])): ?>
+    <?php
+      $custSettlement = SpecificQuoteSettlementService::latestForBooking($pdo, (int)$booking['id']);
+      $custPayment = PaymentAcknowledgmentService::installed($pdo) ? PaymentAcknowledgmentService::getForBooking($pdo, (int)$booking['id']) : null;
+    ?>
+    <div style="border:1px solid var(--border);border-radius:8px;padding:.75rem;margin-bottom:1rem;display:grid;gap:.5rem;">
+      <strong>Cash Settlement &amp; Payment Acknowledgment</strong>
+      <?php if (!$custSettlement || $custSettlement['status'] === 'rejected'): ?>
+        <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.4rem;">
+          <input type="hidden" name="action" value="propose_settlement"><input type="hidden" name="id" value="<?= (int)$booking['id'] ?>">
+          <input type="hidden" name="csrf_token" value="<?= csrf() ?>"><input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$booking['id'] ?>">
+          <label style="font-size:.82rem;">Settlement type<select class="form-control" name="settlement_type"><option value="full">Full agreed quotation</option><option value="partial">Partial completion</option><option value="disputed_adjustment">Disputed work adjustment</option><option value="withdrawal_adjustment">Withdrawal adjustment</option></select></label>
+          <label style="font-size:.82rem;">Proposed cash amount (PHP)<input type="number" step="0.01" min="0" class="form-control" name="settlement_amount" required></label>
+          <label style="font-size:.82rem;">Adjustment notes<input type="text" class="form-control" name="reason" minlength="5" maxlength="1000" required></label>
+          <button type="submit" class="btn btn-primary btn-sm">Propose Cash Settlement</button>
+        </form>
+      <?php elseif ($custSettlement['status'] === 'proposed'): ?>
+        <div>Proposed <?= e($custSettlement['settlement_type']) ?> settlement: <strong>₱<?= number_format((float)$custSettlement['proposed_settlement_amount'], 2) ?></strong> (<?= e($custSettlement['adjustment_notes']) ?>)</div>
+        <?php
+          $settlementBreakdown = json_decode((string)($custSettlement['itemized_breakdown_json'] ?? '[]'), true);
+          if (is_array($settlementBreakdown) && $settlementBreakdown !== []):
+        ?>
+          <div style="display:grid;gap:.4rem;margin:.5rem 0;">
+            <?php foreach ($settlementBreakdown as $line): if (!is_array($line)) continue; ?>
+              <div style="border:1px solid var(--border);border-radius:6px;padding:.5rem;">
+                <strong><?= e((string)($line['name'] ?? 'Agreed service')) ?></strong>
+                <?php if (isset($line['labor_amount'], $line['material_amount'])): ?>
+                  <div style="font-size:.82rem;">Labor: PHP <?= number_format((float)$line['labor_amount'], 2) ?> · Authorized materials: PHP <?= number_format((float)$line['material_amount'], 2) ?></div>
+                  <?php if (is_array($line['materials'] ?? null)): foreach ($line['materials'] as $material): if (!is_array($material)) continue; ?>
+                      <div style="font-size:.8rem;color:var(--text-secondary);"><?= e((string)($material['description'] ?? 'Material')) ?> — <?= e((string)($material['quantity'] ?? '')) ?> <?= e((string)($material['unit'] ?? '')) ?>, PHP <?= number_format((float)($material['line_amount'] ?? 0), 2) ?></div>
+                  <?php endforeach; endif; ?>
+                <?php endif; ?>
+                <div style="font-size:.82rem;">Service total: PHP <?= number_format((float)($line['settled_amount'] ?? 0), 2) ?></div>
+              </div>
+            <?php endforeach; ?>
+          </div>
+        <?php endif; ?>
+        <?php if ($custSettlement['proposed_by_role'] === 'worker'): ?>
+          <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:flex;gap:.5rem;flex-wrap:wrap;">
+            <input type="hidden" name="action" value="approve_settlement"><input type="hidden" name="id" value="<?= (int)$booking['id'] ?>">
+            <input type="hidden" name="settlement_id" value="<?= (int)$custSettlement['id'] ?>"><input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+            <input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$booking['id'] ?>">
+            <button type="submit" class="btn btn-primary btn-sm">Approve Cash Settlement</button>
+          </form>
+          <details><summary class="btn btn-outline-danger btn-sm">Dispute Settlement</summary>
+            <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.4rem;margin-top:.4rem;">
+              <input type="hidden" name="action" value="dispute_settlement"><input type="hidden" name="id" value="<?= (int)$booking['id'] ?>">
+              <input type="hidden" name="settlement_id" value="<?= (int)$custSettlement['id'] ?>"><input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+              <input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$booking['id'] ?>">
+              <input type="text" class="form-control" name="reason" minlength="10" maxlength="1000" required placeholder="Dispute reason">
+              <button type="submit" class="btn btn-danger btn-sm">Submit Settlement Dispute</button>
+            </form>
+          </details>
+        <?php else: ?>
+          <p role="status" style="margin:0;">Waiting for the worker to approve your settlement proposal.</p>
+        <?php endif; ?>
+      <?php elseif (in_array($custSettlement['status'], ['approved','admin_resolved'], true)): ?>
+        <?php $automaticSettlement = str_starts_with((string)$custSettlement['adjustment_notes'], 'Automatically established'); ?>
+        <div class="alert alert-success" role="status" style="margin:0;">
+          <?= $automaticSettlement ? 'Final payable amount established automatically' : 'Approved cash settlement' ?>:
+          <strong>₱<?= number_format((float)$custSettlement['approved_settlement_amount'], 2) ?></strong>
+          (<?= e($custSettlement['status']) ?>).
+        </div>
+        <?php if ((float)$custSettlement['approved_settlement_amount'] <= 0): ?>
+          <div role="status">Zero-amount settlement approved: no cash is payable and no payment acknowledgment is required.</div>
+        <?php elseif ($custPayment && ($custPayment['status'] ?? '') === 'disputed'): ?>
+          <div class="alert alert-warning" role="status" style="margin:0;">Cash payment is under discrepancy review and cannot be modified.</div>
+        <?php else: ?>
+          <?php if (!$custPayment || ($custPayment['status'] ?? '') !== 'confirmed'): ?>
+            <form method="POST" action="<?= BASE_URL ?>/api/payment_acknowledgment.php" style="display:flex;gap:.5rem;flex-wrap:wrap;align-items:end;">
+              <input type="hidden" name="action" value="customer_record_paid"><input type="hidden" name="booking_id" value="<?= (int)$booking['id'] ?>">
+              <input type="hidden" name="csrf_token" value="<?= csrf() ?>"><input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$booking['id'] ?>">
+              <label style="font-size:.82rem;">Cash paid (PHP)<input type="number" step="0.01" min="0.01" class="form-control" name="paid_amount" value="<?= e((string)$custSettlement['approved_settlement_amount']) ?>" required style="width:8rem;"></label>
+              <button type="submit" class="btn btn-secondary btn-sm">Record Cash Paid</button>
+            </form>
+          <?php endif; ?>
+          <?php if ($custPayment && ($custPayment['status'] ?? '') === 'pending_customer'): ?>
+            <form method="POST" action="<?= BASE_URL ?>/api/payment_acknowledgment.php" style="display:flex;gap:.5rem;flex-wrap:wrap;">
+              <input type="hidden" name="action" value="confirm_payment"><input type="hidden" name="booking_id" value="<?= (int)$booking['id'] ?>">
+              <input type="hidden" name="expected_version" value="<?= (int)$custPayment['version'] ?>"><input type="hidden" name="expected_amount" value="<?= e((string)$custPayment['reported_amount']) ?>">
+              <input type="hidden" name="csrf_token" value="<?= csrf() ?>"><input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$booking['id'] ?>">
+              <button type="submit" class="btn btn-primary btn-sm">Confirm Worker Received ₱<?= number_format((float)$custPayment['reported_amount'], 2) ?></button>
+            </form>
+          <?php elseif ($custPayment && ($custPayment['status'] ?? '') === 'confirmed'): ?>
+            <div role="status">Cash payment mutually acknowledged: ₱<?= number_format((float)$custPayment['confirmed_amount'], 2) ?>.</div>
+          <?php endif; ?>
+        <?php endif; ?>
+      <?php elseif ($custSettlement['status'] === 'disputed'): ?>
+        <div class="alert alert-warning" role="status" style="margin:0;">Settlement disputed: <?= e((string)$custSettlement['dispute_reason']) ?>. Awaiting administrator review.</div>
+      <?php endif; ?>
+    </div>
+  <?php endif; ?>
+  <?php renderSpecificQuoteReviewPanel($pdo, $booking, 'customer', (int)$user['id'], '/customer/tracking.php?id=' . (int)$booking['id']); ?>
+  <?php foreach (phase5dPendingActions($pdo, (int)$user['id'], 'customer') as $pending): ?>
+    <?php if ((int)$pending['booking_id'] === (int)$booking['id'] && $pending['late'] && in_array($pending['kind'], ['completion','cash'], true)): ?>
+      <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="margin:.5rem 0;">
+        <input type="hidden" name="action" value="escalate_pending_ack"><input type="hidden" name="id" value="<?= (int)$booking['id'] ?>">
+        <input type="hidden" name="ack_kind" value="<?= e($pending['kind']) ?>"><input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+        <input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$booking['id'] ?>">
+        <button type="submit" class="btn btn-outline-danger btn-sm">Request administrator review of unacknowledged <?= e($pending['kind']) ?></button>
+      </form>
+    <?php endif; ?>
+  <?php endforeach; ?>
+  <div style="display:flex;gap:.75rem;flex-wrap:wrap;">
+    <a href="<?= BASE_URL ?>/quotation_requests.php?id=<?= (int)$booking['id'] ?>" class="btn btn-primary btn-sm">View Quotation Request</a>
+    <a href="<?= BASE_URL ?>/customer/history.php" class="btn btn-ghost btn-sm">Back to Booking History</a>
+  </div>
+  <?php if ($specificTravelEnabled && SpecificQuoteAccountabilityService::schemaReady($pdo)): ?>
+    <?php
+      $custIncidents = SpecificQuoteAccountabilityService::listForBooking($pdo, (int)$booking['id']);
+      $gracePassed = !empty($booking['scheduled_at']) && time() >= strtotime((string)$booking['scheduled_at']) + 900;
+    ?>
+    <?php if (($booking['status'] ?? '') === 'accepted' && $gracePassed && (!$specificTravelAuth || empty($specificTravelAuth['worker_arrival_confirmed_at']))): ?>
+      <details style="margin-top:.75rem;">
+        <summary class="btn btn-outline-danger btn-sm">Report Worker No-Show</summary>
+        <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.5rem;margin-top:.5rem;">
+          <input type="hidden" name="action" value="report_no_show"><input type="hidden" name="id" value="<?= (int)$booking['id'] ?>">
+          <input type="hidden" name="csrf_token" value="<?= csrf() ?>"><input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$booking['id'] ?>">
+          <label>No-show details (min 10 chars)<textarea class="form-control" name="reason" minlength="10" maxlength="1000" required rows="3"></textarea></label>
+          <button type="submit" class="btn btn-danger btn-sm">Submit Worker No-Show Report</button>
+        </form>
+      </details>
+    <?php endif; ?>
+    <?php if (in_array(($booking['status'] ?? ''), ['accepted','arrived'], true) && $specificTravelAuth && !empty($specificTravelAuth['worker_arrival_confirmed_at'])): ?>
+      <details style="margin-top:.75rem;">
+        <summary class="btn btn-outline-danger btn-sm">Report False Arrival</summary>
+        <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.5rem;margin-top:.5rem;">
+          <input type="hidden" name="action" value="report_false_arrival"><input type="hidden" name="id" value="<?= (int)$booking['id'] ?>">
+          <input type="hidden" name="csrf_token" value="<?= csrf() ?>"><input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$booking['id'] ?>">
+          <?php if (!empty($booking['recipient_name'])): ?>
+            <label><input type="checkbox" name="recipient_consulted" value="1" required> I consulted with <?= e($booking['recipient_name']) ?> before reporting false arrival.</label>
+          <?php endif; ?>
+          <label>False-arrival details (min 10 chars)<textarea class="form-control" name="reason" minlength="10" maxlength="1000" required rows="3"></textarea></label>
+          <button type="submit" class="btn btn-danger btn-sm">Submit False-Arrival Dispute</button>
+        </form>
+      </details>
+    <?php endif; ?>
+    <?php foreach ($custIncidents as $ci): if ((int)$ci['user_id'] === (int)$user['id'] && $ci['status'] === 'reported'): ?>
+      <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.4rem;margin-top:.75rem;">
+        <input type="hidden" name="action" value="dispute_incident"><input type="hidden" name="id" value="<?= (int)$booking['id'] ?>"><input type="hidden" name="incident_id" value="<?= (int)$ci['id'] ?>">
+        <input type="hidden" name="csrf_token" value="<?= csrf() ?>"><input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$booking['id'] ?>">
+        <label>Submit explanation/dispute for <?= e($ci['incident_type']) ?><input type="text" class="form-control" name="reason" minlength="5" maxlength="1000" required></label>
+        <button type="submit" class="btn btn-secondary btn-sm">Submit Justification / Dispute</button>
+      </form>
+    <?php endif; endforeach; ?>
+  <?php endif; ?>
 </div>
 <?php elseif (!$trackingEligible): ?>
 <div class="card" style="max-width:720px;margin:2rem auto;padding:2rem;text-align:center">
   <h2 id="trackingStatusHeading"><?= $booking['status'] === 'pending'
       ? 'Waiting for Worker Confirmation'
       : ($booking['status'] === 'accepted'
-          ? 'Waiting for Worker to Start Travelling'
+          ? 'Waiting for the worker to start travel.'
           : ($booking['status'] === 'arrived'
               ? (($booking['arrival_method'] ?? null) === 'manual' ? 'Arrival Recorded Manually' : 'Worker Has Arrived')
-              : ($booking['status'] === 'in_progress' ? 'Service in Progress' : ($booking['status'] === 'completed' ? 'Job Completed' : 'Live Tracking Ended')))) ?></h2>
+              : ($booking['status'] === 'in_progress' ? 'Service in Progress' : ($booking['status'] === 'completed'
+                  ? 'Work complete'
+                  : ($booking['status'] === 'reschedule_requested' ? 'New time proposed' : 'Live Tracking Ended'))))) ?></h2>
   <?php
     $progressMilestones = [
       'accepted' => ['label' => 'Worker Confirmed', 'step' => 1],
@@ -116,11 +708,11 @@ include __DIR__ . '/../includes/header.php';
       border-color:var(--color-primary);background:var(--color-primary);color:#fff;
       box-shadow:0 0 0 5px rgba(234,88,12,.18);
     }
-    .tracking-progress-label {font-size:.72rem;font-weight:600;color:var(--text-muted)}
+    .tracking-progress-label {font-size:.875rem;font-weight:600;color:var(--text-muted);overflow-wrap:anywhere}
     .tracking-progress-step.is-done .tracking-progress-label {color:var(--text-primary)}
     .tracking-progress-step.is-current .tracking-progress-label {color:var(--color-primary);font-weight:700}
     @media(max-width:520px) {
-      .tracking-progress-label {font-size:.63rem}
+      .tracking-progress-label {font-size:.875rem}
       .tracking-progress {margin-left:-.25rem;margin-right:-.25rem}
     }
   </style>
@@ -139,21 +731,33 @@ include __DIR__ . '/../includes/header.php';
   <p id="progressRefreshStatus" role="status" aria-live="polite" style="font-size:.8rem;color:var(--text-muted);min-height:1.2em"></p>
   <?php endif; ?>
   <p id="trackingStatusDescription" style="color:var(--text-muted)">
-    <?= $booking['status'] === 'pending'
-        ? 'The worker must accept this request. Acceptance alone does not share live GPS.'
-        : ($booking['status'] === 'accepted'
-            ? 'The worker must explicitly select Start Travelling before precise location is shared. Live tracking ends at arrival or when the booking otherwise leaves the accepted travel state.'
-            : ($booking['status'] === 'arrived'
-                ? ((($booking['arrival_method'] ?? null) === 'manual')
-                    ? 'Arrival was recorded manually and was not GPS-verified. Live tracking has ended.'
-                    : 'The worker has arrived. Live tracking has ended.')
-                : ($booking['status'] === 'in_progress'
-                    ? 'The worker has started the service.'
-                    : ($booking['status'] === 'completed'
-                        ? 'The service has been completed.'
-                        : 'Precise live location is unavailable after cancellation, rescheduling, or account suspension.')))) ?>
+    <?= $displayStatus === 'expired'
+        ? 'This booking expired because the worker did not respond in time. Rebook these services to send a new request.'
+        : ($booking['status'] === 'pending'
+            ? 'Wait for the worker to respond. Check Booking History for acceptance, a different time, a decline or expiry.'
+            : ($booking['status'] === 'accepted'
+                ? 'The worker must explicitly select Start Travelling before precise location is shared. Live tracking ends at arrival or when the booking otherwise leaves the accepted travel state.'
+                : ($booking['status'] === 'arrived'
+                    ? ((($booking['arrival_method'] ?? null) === 'manual')
+                        ? 'Arrival was recorded manually and was not GPS-verified. Live tracking has ended.'
+                        : 'The worker has arrived. Live tracking has ended.')
+                    : ($booking['status'] === 'in_progress'
+                        ? 'The worker has started the service.'
+                        : ($booking['status'] === 'completed'
+                            ? 'Review the reported cash payment below or check Booking History for proof, review, or dispute options.'
+                            : ($booking['status'] === 'reschedule_requested'
+                                ? 'Open Booking History to compare the original and proposed times and respond. Live location is not shared while the proposal is unresolved.'
+                                : 'Check Booking History for the current booking status and available actions.')))))) ?>
   </p>
+  <?php if ($booking['status'] === 'completed' && PaymentAcknowledgmentService::installed($pdo)): ?>
+    <div style="max-width:520px;margin:1rem auto 1.25rem;text-align:left;">
+      <?php renderCustomerPaymentSection($pdo, $booking, $completedPayment, '/customer/tracking.php?id=' . (int)$bookingId); ?>
+    </div>
+  <?php endif; ?>
   <p id="waitingStatus" role="status" aria-live="polite"></p>
+  <?php if ($booking['status'] === 'accepted'): ?>
+    <button id="waitingStatusRetry" type="button" class="btn btn-ghost">Refresh booking status</button>
+  <?php endif; ?>
   <a href="<?= BASE_URL ?>/customer/history.php" class="btn btn-primary">Back to Booking History</a>
 </div>
 <?php if ($booking['status'] === 'accepted'): ?>
@@ -161,37 +765,60 @@ include __DIR__ . '/../includes/header.php';
 let waitingStatusTimer = null;
 let waitingStatusFailures = 0;
 let waitingStatusController = null;
+let waitingStatusStopped = false;
+const initialTravelSession = <?= json_encode($booking['travel_started_at_ms'] === null ? null : (int)$booking['travel_started_at_ms']) ?>;
+const waitingStatusMessage = document.getElementById('waitingStatus');
+const waitingStatusRetry = document.getElementById('waitingStatusRetry');
 const waitingStatusPoll = async () => {
+  clearTimeout(waitingStatusTimer);
+  if (waitingStatusStopped || waitingStatusController || document.hidden) return;
   const controller = new AbortController();
   waitingStatusController = controller;
+  waitingStatusRetry.disabled = true;
   const timeoutId = setTimeout(() => controller.abort(), 12000);
   try {
     const response = await fetch('<?= BASE_URL ?>/api/booking_status.php?id=<?= (int)$bookingId ?>', {
       cache: 'no-store',
       signal: controller.signal
     });
+    if (waitingStatusStopped || document.hidden) return;
+    if (response.status === 401 || response.status === 403) {
+      waitingStatusStopped = true;
+      waitingStatusMessage.textContent = 'Tracking access is unavailable. Sign in again or check Booking History.';
+      return;
+    }
     const status = await response.json();
+    if (waitingStatusStopped || document.hidden) return;
     if (!response.ok || !status.success) throw new Error(status.error || 'Status update failed.');
     waitingStatusFailures = 0;
-    if (response.ok && status.success && (status.status !== 'accepted' || status.travel_started_at)) {
+    waitingStatusMessage.textContent = '';
+    if (status.status !== 'accepted' || status.travel_started_at_ms !== initialTravelSession) {
       location.reload();
       return;
     }
   } catch (error) {
-    waitingStatusFailures++;
+    if (!waitingStatusStopped && !document.hidden) {
+      waitingStatusFailures++;
+      waitingStatusMessage.textContent = 'Booking updates are temporarily unavailable. Retrying automatically. You can also refresh the status.';
+    }
   } finally {
     clearTimeout(timeoutId);
     if (waitingStatusController === controller) waitingStatusController = null;
+    waitingStatusRetry.disabled = waitingStatusStopped;
+    if (!waitingStatusStopped && !document.hidden) {
+      waitingStatusTimer = setTimeout(waitingStatusPoll, Math.min(10000 * (2 ** waitingStatusFailures), 60000));
+    }
   }
-  const waitingStatus = document.getElementById('waitingStatus');
-  if (waitingStatusFailures >= 5) {
-    if (waitingStatus) waitingStatus.textContent = 'Booking status could not be refreshed. Reload this page to retry.';
-    return;
-  }
-  waitingStatusTimer = setTimeout(waitingStatusPoll, Math.min(10000 * (2 ** waitingStatusFailures), 60000));
 };
 waitingStatusTimer = setTimeout(waitingStatusPoll, 10000);
+waitingStatusRetry.addEventListener('click', () => { waitingStatusFailures = 0; waitingStatusPoll(); });
+document.addEventListener('visibilitychange', () => {
+  clearTimeout(waitingStatusTimer);
+  if (document.hidden) waitingStatusController?.abort();
+  else waitingStatusPoll();
+});
 window.addEventListener('pagehide', () => {
+  waitingStatusStopped = true;
   clearTimeout(waitingStatusTimer);
   if (waitingStatusController) waitingStatusController.abort();
 }, { once: true });
@@ -230,7 +857,7 @@ function renderBookingProgress(status) {
   });
   const heading = document.getElementById('trackingStatusHeading');
   const description = document.getElementById('trackingStatusDescription');
-  const statusBadge = document.getElementById('bookingStatusBadge');
+  const statusBadge = document.getElementById('booking-status-badge') || document.getElementById('bookingStatusBadge');
   const statusContent = {
     in_progress: ['Service in Progress', 'The worker has started the service.'],
     completed: ['Job Completed', 'The service has been completed.'],
@@ -256,6 +883,10 @@ async function pollProgressStatus() {
     const result = await response.json();
     if (!response.ok || !result.success) throw new Error(result.error || 'Status update failed.');
     progressPollFailures = 0;
+    if (displayedProgressStatus === 'arrived' && result.arrival_request_state !== <?= json_encode($arrivalRequestState) ?>) {
+      location.reload();
+      return;
+    }
     if (progressSteps[result.status]) {
       renderBookingProgress(result.status);
       if (result.status !== displayedProgressStatus) {
@@ -268,7 +899,10 @@ async function pollProgressStatus() {
         location.reload();
         return;
       }
-      if (result.status === 'completed') progressPollingStopped = true;
+      if (result.status === 'completed') {
+        location.reload();
+        return;
+      }
     } else {
       location.reload();
       return;
@@ -302,86 +936,65 @@ window.addEventListener('pagehide', () => {
 <?php endif; ?>
 <?php else: ?>
 
-<?php if ($manualArrivalRequest): ?>
-<div class="card" style="margin:0 auto 1rem;max-width:900px;padding:1rem">
-  <h3>Manual arrival confirmation requested</h3>
-  <p><strong>Worker's reason:</strong> <?= e($manualArrivalRequest['reason']) ?></p>
-  <p><strong>GPS failure details:</strong> <?= e($manualArrivalRequest['gps_failure_details']) ?></p>
-  <p>Confirm only if the worker has arrived. Approval marks this as manually confirmed, not GPS-verified.</p>
-  <?php foreach (['approve_manual_arrival' => 'Confirm arrival', 'reject_manual_arrival' => 'Do not confirm'] as $action => $label): ?>
-  <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:inline-block;margin:.25rem">
-    <input type="hidden" name="action" value="<?= e($action) ?>">
-    <input type="hidden" name="id" value="<?= (int)$bookingId ?>">
-    <input type="hidden" name="request_id" value="<?= (int)$manualArrivalRequest['id'] ?>">
-    <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
-    <input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$bookingId ?>">
-    <button type="submit" class="btn <?= $action === 'approve_manual_arrival' ? 'btn-primary' : 'btn-ghost' ?>" data-confirm="<?= $action === 'approve_manual_arrival' ? 'Confirm the worker is physically at your service address?' : 'Dispute this arrival request? The booking will remain accepted.' ?>"><?= e($label) ?></button>
-  </form>
-  <?php endforeach; ?>
-</div>
-<?php endif; ?>
-
 <style>
+  .tracking-page-header { margin-bottom: 1rem; }
+  .tracking-page-header h1 { display: flex; align-items: center; gap: .5rem; }
   .tracking-map-shell {
     position: relative;
-    height: calc(100vh - 120px);
-    min-height: 520px;
-    margin: -1.5rem -2rem -2rem;
-    overflow: hidden;
-  }
-  #trackMap { width: 100%; height: 100%; z-index: 1; }
-
-  /* ── Uber/Grab Style Bottom Sheet ── */
-  .tracking-bottom-sheet {
-    position: absolute;
-    bottom: 1.5rem;
-    left: 50%;
-    transform: translateX(-50%);
-    width: min(580px, calc(100% - 2rem));
-    max-height: calc(100% - 220px);
-    overflow-y: auto;
+    display: grid;
+    grid-template-rows: clamp(340px, 52vh, 520px) auto;
     background: var(--bg-card);
     border: 1px solid var(--border);
-    border-radius: var(--radius-xl, 20px);
-    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.16);
-    z-index: 500;
-    padding: 1.25rem 1.5rem;
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
-    transition: transform 0.3s ease;
+    border-radius: var(--radius-lg);
+    overflow: hidden;
   }
+  #trackMap { width: 100%; height: 100%; z-index: 1; background: var(--bg-secondary); contain: layout; }
+  #trackMap[hidden] { display: none; }
+  .tracking-map-shell:has(> #trackMap[hidden]) { grid-template-rows: auto; }
+  .tracking-map-shell:has(> #trackMap[hidden]) :is(.tracking-live-badge, .recenter-btn-float) { display: none; }
 
-  .sheet-drag-handle {
-    width: 36px;
-    height: 4px;
-    background: var(--border);
-    border-radius: 999px;
-    margin: 0 auto 0.85rem;
+  /* Details stay in document flow so updates cannot clip or cover the map. */
+  .tracking-bottom-sheet {
+    position: relative;
+    min-width: 0;
+    background: var(--bg-card);
+    border-top: 1px solid var(--border);
+    padding: 1rem 1.25rem;
+    z-index: 2;
   }
 
   .sheet-worker-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 1rem;
+    gap: .75rem;
     flex-wrap: wrap;
-    padding-bottom: 1rem;
+    padding-bottom: .75rem;
     border-bottom: 1px solid var(--border);
   }
+  .sheet-worker-identity { display: flex; align-items: center; gap: .625rem; min-width: 0; flex: 1 1 240px; }
+  .sheet-worker-identity > div:last-child { min-width: 0; }
+  .sheet-worker-name { display: flex; align-items: baseline; flex-wrap: wrap; gap: .375rem; margin: 0; font-size: 1rem; font-weight: 700; overflow-wrap: anywhere; }
+  .sheet-worker-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; color: var(--text-secondary); font-size: .8125rem; margin-top: .25rem; }
+  .sheet-worker-meta > span { min-width: 0; overflow-wrap: anywhere; }
+  .sheet-worker-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+  .sheet-worker-actions .btn { min-height: 44px; }
+  .sheet-worker-rating { display: inline-flex; align-items: center; gap: .125rem; font-size: .75rem; font-weight: 600; }
+  .sheet-worker-rating svg { color: var(--color-primary-hover); }
 
   /* ── Animated Stepper Milestone Bar ── */
   .milestone-stepper {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: space-between;
     position: relative;
-    margin: 1.25rem 0 1rem;
+    margin: 1rem 0;
   }
   .milestone-track {
     position: absolute;
     top: 14px;
-    left: 20px;
-    right: 20px;
+    left: 12.5%;
+    right: 12.5%;
     height: 3px;
     background: var(--border);
     z-index: 1;
@@ -389,7 +1002,7 @@ window.addEventListener('pagehide', () => {
   .milestone-track-progress {
     position: absolute;
     top: 14px;
-    left: 20px;
+    left: 12.5%;
     height: 3px;
     background: var(--color-primary);
     z-index: 2;
@@ -404,6 +1017,8 @@ window.addEventListener('pagehide', () => {
     gap: 0.35rem;
     text-align: center;
     flex: 1;
+    min-width: 0;
+    padding-inline: .125rem;
   }
   .milestone-circle {
     width: 28px;
@@ -417,7 +1032,7 @@ window.addEventListener('pagehide', () => {
     display: flex;
     align-items: center;
     justify-content: center;
-    transition: all 0.3s ease;
+    transition: background-color 0.3s ease, border-color 0.3s ease, color 0.3s ease;
   }
   .milestone-step.done .milestone-circle {
     background: #10B981;
@@ -428,14 +1043,13 @@ window.addEventListener('pagehide', () => {
     background: var(--color-primary);
     border-color: var(--color-primary);
     color: #fff;
-    box-shadow: 0 0 0 6px rgba(234, 88, 12, 0.25);
-    animation: pulseRing 1.8s infinite;
   }
   .milestone-step .milestone-text {
-    font-size: 0.72rem;
+    font-size: .8125rem;
     font-weight: 600;
     color: var(--text-muted);
-    letter-spacing: 0.01em;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
   }
   .milestone-step.active .milestone-text {
     color: var(--color-primary);
@@ -444,21 +1058,45 @@ window.addEventListener('pagehide', () => {
   .milestone-step.done .milestone-text {
     color: var(--text-primary);
   }
+  .tracking-detail { display: grid; gap: .5rem; padding-top: .875rem; border-top: 1px solid var(--border); }
+  .tracking-detail-label { color: var(--text-secondary); font-size: .8125rem; font-weight: 600; }
+  .tracking-detail-values { display: flex; align-items: baseline; flex-wrap: wrap; gap: .375rem .625rem; font-variant-numeric: tabular-nums; }
+  .tracking-detail-values > :is(small, #trackingState) { overflow-wrap: anywhere; }
+  .tracking-detail-values small { font-size: .8125rem; line-height: 1.5; }
+  .tracking-detail-values .btn { min-height: 44px; }
+  #trackingState { color: var(--color-primary-hover); font-size: 1rem; font-weight: 700; line-height: 1.4; font-variant-numeric: tabular-nums; }
+  [data-theme="dark"] #trackingState { color: var(--color-primary-light); }
+  .tracking-destination { display: flex; align-items: flex-start; gap: .375rem; color: var(--text-secondary); font-size: .8125rem; overflow-wrap: anywhere; }
+  .tracking-destination svg { flex: none; margin-top: .125rem; }
+  .tracking-map-shell :is(button, a):focus-visible { outline: 2px solid var(--color-primary); outline-offset: 3px; }
 
-  @keyframes pulseRing {
-    0%   { box-shadow: 0 0 0 0 rgba(234, 88, 12, 0.45); }
-    70%  { box-shadow: 0 0 0 10px rgba(234, 88, 12, 0); }
-    100% { box-shadow: 0 0 0 0 rgba(234, 88, 12, 0); }
+  .tracking-worker-marker {
+    position: relative;
+    width: 20px;
+    height: 20px;
+    border: 3px solid #fff;
+    border-radius: 50%;
+    background: #10B981;
+    color: #10B981;
+    box-shadow: 0 0 12px rgba(16,185,129,.6);
   }
-  @keyframes pulse-glow {
-    0%   { box-shadow: 0 0 12px rgba(16,185,129,.6), 0 0 0 0 rgba(16,185,129,.4); }
-    70%  { box-shadow: 0 0 12px rgba(16,185,129,.6), 0 0 0 10px rgba(16,185,129,0); }
-    100% { box-shadow: 0 0 12px rgba(16,185,129,.6), 0 0 0 0 rgba(16,185,129,0); }
+  .tracking-worker-marker.stale {
+    background: #F59E0B;
+    color: #F59E0B;
+    box-shadow: 0 0 12px rgba(245,158,11,.5);
   }
-  @keyframes pulse-glow-stale {
-    0%   { box-shadow: 0 0 12px rgba(245,158,11,.5), 0 0 0 0 rgba(245,158,11,.3); }
-    70%  { box-shadow: 0 0 12px rgba(245,158,11,.5), 0 0 0 8px rgba(245,158,11,0); }
-    100% { box-shadow: 0 0 12px rgba(245,158,11,.5), 0 0 0 0 rgba(245,158,11,0); }
+  .tracking-worker-marker::after {
+    content: '';
+    position: absolute;
+    inset: -3px;
+    border: 2px solid currentColor;
+    border-radius: 50%;
+    animation: tracking-marker-ring 2s ease-out infinite;
+    pointer-events: none;
+  }
+  @keyframes tracking-marker-ring {
+    0% { transform: scale(1); opacity: .55; }
+    70%, 100% { transform: scale(1.7); opacity: 0; }
   }
 
   .tracking-live-badge {
@@ -474,18 +1112,20 @@ window.addEventListener('pagehide', () => {
     font-size: 0.75rem;
     font-weight: 700;
     letter-spacing: 0.03em;
+    font-variant-numeric: tabular-nums;
     background: var(--bg-card);
     border: 1px solid var(--border);
     box-shadow: var(--shadow-md);
     color: var(--text-muted);
-    transition: all 0.3s ease;
+    transition: color 0.3s ease, border-color 0.3s ease;
   }
   .tracking-live-badge.live {
-    color: #10B981;
+    color: var(--text-primary);
     border-color: rgba(16,185,129,0.3);
   }
+  .tracking-live-badge.live .pulse-dot { color: var(--color-secondary); }
   .tracking-live-badge.stale {
-    color: #F59E0B;
+    color: var(--text-primary);
     border-color: rgba(245,158,11,0.3);
   }
   .tracking-live-badge .pulse-dot {
@@ -493,7 +1133,6 @@ window.addEventListener('pagehide', () => {
     height: 8px;
     border-radius: 50%;
     background: currentColor;
-    animation: pulseRing 1.8s infinite;
   }
 
   .recenter-btn-float {
@@ -512,25 +1151,21 @@ window.addEventListener('pagehide', () => {
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    transition: all 0.2s ease;
+    transition: background-color 0.2s ease;
   }
   .recenter-btn-float:hover {
     background: var(--bg-card-hover, var(--bg-secondary));
-    transform: scale(1.05);
   }
 
   @media (max-width: 768px) {
     .tracking-map-shell {
-      height: calc(100vh - 120px);
-      min-height: 480px;
-      margin: -1rem -1rem -1rem;
+      grid-template-rows: clamp(260px, 42vh, 380px) auto;
     }
     .tracking-bottom-sheet {
-      bottom: calc(64px + env(safe-area-inset-bottom, 0) + 0.75rem);
-      width: calc(100% - 1.25rem);
-      padding: 1rem 1.15rem;
-      border-radius: 18px;
+      padding: .875rem;
     }
+    .tracking-live-badge { top: .75rem; left: .75rem; max-width: calc(100% - 5rem); letter-spacing: normal; }
+    .recenter-btn-float { top: .75rem; right: .75rem; }
   }
 </style>
 
@@ -548,24 +1183,26 @@ window.addEventListener('pagehide', () => {
     <?= svgIcon('target', 20) ?>
   </button>
 
-  <!-- Uber/Grab Style Slide-Up Bottom Sheet -->
-  <div class="tracking-bottom-sheet card-glass">
-    <div class="sheet-drag-handle"></div>
+  <section class="tracking-bottom-sheet" aria-labelledby="trackingWorkerName">
 
     <!-- Worker Profile & Quick Action Row -->
     <div class="sheet-worker-header">
-      <div style="display:flex;align-items:center;gap:0.85rem;">
+      <div class="sheet-worker-identity">
         <div style="width:46px;height:46px;border-radius:50%;background:var(--color-primary-subtle, rgba(234,88,12,0.1));border:2px solid var(--color-primary);color:var(--color-primary);font-size:1.2rem;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
           <?= strtoupper(substr($booking['worker_name'], 0, 1)) ?>
         </div>
         <div>
-          <div style="font-weight:700;font-size:1rem;color:var(--text-primary);display:flex;align-items:center;gap:6px;">
+          <h2 class="sheet-worker-name" id="trackingWorkerName">
             <?= e($booking['worker_name']) ?>
-            <span style="font-size:0.75rem;color:#F59E0B;font-weight:600;display:inline-flex;align-items:center;gap:2px;">
-              <?= number_format((float)$booking['avg_rating'], 1) ?> <?= svgIcon('star', 12) ?>
+            <span class="sheet-worker-rating worker-rating-text">
+              <?php if ((int)$booking['review_count'] > 0): ?>
+                <?= number_format((float)$booking['avg_rating'], 1) ?> <?= svgIcon('star', 12) ?>
+              <?php else: ?>
+                No reviews yet
+              <?php endif; ?>
             </span>
-          </div>
-          <div style="font-size:0.8rem;color:var(--text-muted);margin-top:2px;display:flex;align-items:center;gap:6px;">
+          </h2>
+          <div class="sheet-worker-meta">
             <span><?= getCategoryIconSvg($booking['cat_icon'] ?? $booking['cat_name'], 14) ?> <?= e($booking['cat_name']) ?></span>
             <span>•</span>
             <span style="color:var(--color-primary);font-weight:600;">Booking #<?= $bookingId ?></span>
@@ -574,11 +1211,13 @@ window.addEventListener('pagehide', () => {
       </div>
 
       <!-- Quick Action Buttons: Direct Call & In-App Chat -->
-      <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
-        <a href="tel:<?= e($booking['worker_phone'] ?? '') ?>" class="btn btn-ghost btn-sm" style="display:inline-flex;align-items:center;gap:5px;min-height:38px;">
-          <?= svgIcon('phone', 15) ?> Call
+      <div class="sheet-worker-actions">
+        <?php if (!empty($booking['worker_phone'])): ?>
+        <a href="tel:<?= e($booking['worker_phone']) ?>" class="btn btn-ghost btn-sm" style="font-weight:600;font-variant-numeric:tabular-nums;" title="Call <?= e($booking['worker_phone']) ?>">
+          <?= e($booking['worker_phone']) ?>
         </a>
-        <a href="<?= BASE_URL ?>/chat.php?booking_id=<?= $bookingId ?>" class="btn btn-primary btn-sm" style="display:inline-flex;align-items:center;gap:5px;min-height:38px;">
+        <?php endif; ?>
+        <a href="<?= BASE_URL ?>/chat.php?booking_id=<?= $bookingId ?>" class="btn btn-primary btn-sm">
           <?= svgIcon('message', 15) ?> Chat
         </a>
       </div>
@@ -596,9 +1235,9 @@ window.addEventListener('pagehide', () => {
       $currentStep = $milestones[$currentKey]['step'] ?? 1;
       $progressPct = max(0, min(100, (($currentStep - 1) / 3) * 100));
     ?>
-    <div class="milestone-stepper" role="progressbar" aria-valuenow="<?= $currentStep ?>" aria-valuemin="1" aria-valuemax="4">
+    <div class="milestone-stepper" role="progressbar" aria-label="Booking progress" aria-valuetext="<?= e($milestones[$currentKey]['label'] ?? 'On the Way') ?>" aria-valuenow="<?= $currentStep ?>" aria-valuemin="1" aria-valuemax="4">
       <div class="milestone-track"></div>
-      <div class="milestone-track-progress" style="width: calc(<?= $progressPct ?>% - 40px * <?= $progressPct / 100 ?>);"></div>
+      <div class="milestone-track-progress" style="width: <?= $progressPct * .75 ?>%;"></div>
 
       <div class="milestone-step <?= $currentStep > 1 ? 'done' : ($currentStep === 1 ? 'active' : '') ?>">
         <div class="milestone-circle"><?= $currentStep > 1 ? svgIcon('checkmark', 14) : '1' ?></div>
@@ -619,20 +1258,20 @@ window.addEventListener('pagehide', () => {
     </div>
 
     <!-- Travel distance / status detail -->
-    <div style="background:var(--bg-secondary);border:1px solid var(--border);border-radius:var(--radius-md);padding:0.75rem 1rem;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.75rem;">
+    <div class="tracking-detail">
       <div>
-        <div style="font-size:0.72rem;text-transform:uppercase;color:var(--text-muted);font-weight:700;letter-spacing:0.04em;">
+        <div class="tracking-detail-label">
           <?= $currentKey === 'accepted' ? 'Worker Travel Location' : 'Current Job Status' ?>
         </div>
-        <div style="display:flex;align-items:baseline;gap:0.5rem;margin-top:2px;flex-wrap:wrap;">
+        <div class="tracking-detail-values">
           <?php if ($currentKey === 'accepted'): ?>
-            <span style="font-size:1.1rem;font-weight:800;color:var(--color-primary);" id="trackingState" role="status" aria-live="polite">Waiting for first location…</span>
+            <span id="trackingState" role="status" aria-live="polite">Waiting for first location…</span>
             <span style="font-size:0.82rem;color:var(--text-secondary);font-weight:600;" id="distanceValue"><?= $booking['lat'] !== null && $booking['lng'] !== null ? 'Distance available when worker location arrives' : 'Destination coordinates unavailable' ?></span>
             <small id="trackingFreshness" role="status" style="flex-basis:100%;color:var(--text-secondary)">No fresh GPS update received yet.</small>
             <small id="trackingConnectionNote" role="status" style="flex-basis:100%;color:var(--text-secondary)">The worker must keep the booking page visible; background or locked-screen updates may be delayed.</small>
             <button id="customerTrackingRetry" type="button" class="btn btn-ghost btn-sm">Refresh location</button>
           <?php elseif ($currentKey === 'arrived'): ?>
-            <span style="font-size:1.15rem;font-weight:700;color:#10B981;display:flex;align-items:center;gap:6px;">
+            <span class="text-success" style="font-size:1.15rem;font-weight:700;display:flex;align-items:center;gap:6px;">
               <?= svgIcon('pin', 18) ?> <?= ($booking['arrival_method'] ?? '') === 'gps' ? 'Arrival GPS-verified' : 'Arrival manually confirmed · not GPS-verified' ?>
             </span>
           <?php elseif ($currentKey === 'in_progress'): ?>
@@ -640,61 +1279,58 @@ window.addEventListener('pagehide', () => {
               <?= svgIcon('wrench', 18) ?> Service in progress
             </span>
           <?php else: ?>
-            <span style="font-size:1.15rem;font-weight:700;color:#10B981;">
+            <span class="text-success" style="font-size:1.15rem;font-weight:700;">
               <?= svgIcon('checkmark', 18) ?> Job completed
             </span>
           <?php endif; ?>
         </div>
       </div>
-      <div style="font-size:0.78rem;color:var(--text-muted);max-width:240px;text-align:right;">
-        <?= e($booking['address']) ?>
+      <div class="tracking-destination">
+        <?= svgIcon('pin', 14) ?><span><?= e($booking['address']) ?></span>
       </div>
     </div>
-  </div>
+  </section>
 </div>
 
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<link rel="stylesheet" href="<?= BASE_URL ?>/assets/vendor/leaflet/leaflet.css">
+<script src="<?= BASE_URL ?>/assets/vendor/leaflet/leaflet.js"></script>
+<script src="<?= BASE_URL ?>/assets/js/map_controller.js?v=<?= filemtime(__DIR__ . '/../assets/js/map_controller.js') ?>"></script>
 <script src="<?= BASE_URL ?>/assets/js/customer_tracking.js?v=<?= filemtime(__DIR__ . '/../assets/js/customer_tracking.js') ?>"></script>
 <script>
 const BOOKING_ID   = <?= $bookingId ?>;
 const BOOKING_LAT  = <?= $booking['lat'] === null ? 'null' : (float)$booking['lat'] ?>;
 const BOOKING_LNG  = <?= $booking['lng'] === null ? 'null' : (float)$booking['lng'] ?>;
-const POLL_INTERVAL = <?= LOCATION_POLL_INTERVAL ?> * 1000;
 
+if (typeof L === 'undefined') {
+  document.getElementById('trackMap').hidden = true;
+  document.getElementById('trackingConnectionNote').textContent = 'The map could not load. Refresh to try again, or use Booking History for the latest status.';
+  const retry = document.getElementById('customerTrackingRetry');
+  retry.textContent = 'Reload tracking page';
+  retry.addEventListener('click', () => location.reload());
+} else {
 const map = L.map('trackMap', { zoomControl: false });
 L.control.zoom({ position: 'topright' }).addTo(map);
 
 // Define map layer variables globally
 let currentTileLayer = null;
 
-function updateMapTheme() {
-    if (currentTileLayer) {
-        map.removeLayer(currentTileLayer);
-    }
-    
-    currentTileLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors',
-      maxZoom: 19
-    }).addTo(map);
-
-    currentTileLayer.on('load', () => {
-        document.getElementById('trackMap')?.classList.remove('skeleton');
-    });
-}
-
-// Initial load
-updateMapTheme();
-
-// Listen for theme toggle clicks
-document.addEventListener('DOMContentLoaded', () => {
-    const themeBtn = document.getElementById('themeToggle');
-    if (themeBtn) {
-        themeBtn.addEventListener('click', () => {
-            setTimeout(updateMapTheme, 50);
+function initMapTiles() {
+    if (currentTileLayer) return;
+    currentTileLayer = window.FixItMap
+        ? window.FixItMap.attachTileLayer(map, 'trackMap', document.getElementById('trackAlertArea'))
+        : L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors',
+            maxZoom: 19
+          }).addTo(map);
+    if (currentTileLayer && !window.FixItMap) {
+        currentTileLayer.on('load', () => {
+            document.getElementById('trackMap')?.classList.remove('skeleton');
         });
     }
-});
+}
+
+// Initial load (theme changes handled smoothly in CSS via [data-theme="dark"] filter)
+initMapTiles();
 
 const hasServiceCoordinates = Number.isFinite(BOOKING_LAT) && Number.isFinite(BOOKING_LNG);
 const mapCenter = hasServiceCoordinates ? [BOOKING_LAT, BOOKING_LNG] : [10.6765, 122.9509];
@@ -712,10 +1348,8 @@ if (hasServiceCoordinates) {
 
 // Worker marker icons
 function makeWorkerIcon(state) {
-  const color = state === 'live' ? '#10B981' : '#F59E0B';
-  const anim = state === 'live' ? 'pulse-glow' : 'pulse-glow-stale';
   return L.divIcon({
-    html: '<div style="background:' + color + ';width:20px;height:20px;border-radius:50%;border:3px solid #fff;box-shadow:0 0 12px rgba(16,185,129,.6);animation:' + anim + ' 2s infinite;transition:background 0.3s"></div>',
+    html: '<div class="tracking-worker-marker ' + (state === 'live' ? 'live' : 'stale') + '"></div>',
     className: '', iconAnchor: [10, 10]
   });
 }
@@ -758,7 +1392,7 @@ function smoothMoveMarker(marker, targetLat, targetLng, duration) {
   if (animFrame) cancelAnimationFrame(animFrame);
   const start = marker.getLatLng();
   const startTime = performance.now();
-  duration = duration || 800;
+  duration = duration || 600;
   function step(now) {
     const t = Math.min((now - startTime) / duration, 1);
     const ease = t < 0.5 ? 2*t*t : -1+(4-2*t)*t; // easeInOutQuad
@@ -799,7 +1433,14 @@ function setWorkerLocation(result) {
     }
   } else {
     const previous = workerMarker.getLatLng();
-    if (previous.lat !== result.lat || previous.lng !== result.lng) smoothMoveMarker(workerMarker,result.lat,result.lng,800);
+    if (previous.lat !== result.lat || previous.lng !== result.lng) {
+      const movement = haversine(previous.lat,previous.lng,result.lat,result.lng)*1000;
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches || movement <= result.accuracy_m) {
+        if (animFrame) cancelAnimationFrame(animFrame);
+        animFrame = null;
+        workerMarker.setLatLng([result.lat,result.lng]);
+      } else smoothMoveMarker(workerMarker,result.lat,result.lng,600);
+    }
   }
   const popup = document.createElement('span');
   popup.textContent = workerDisplayName + ' · Authorized live location';
@@ -830,7 +1471,7 @@ function renderTrackingState(state,details) {
   } else if (state === 'stale') {
     badge?.classList.add('stale');
     if (badgeText) badgeText.textContent = 'Location outdated';
-    if (label) label.textContent = details.message || 'Location outdated. Waiting for a fresh update.';
+    if (label) label.textContent = 'The last GPS update is too old to show on the map. Wait for a fresh fix or message the worker for an update.';
   } else {
     if (badgeText) badgeText.textContent = state === 'ended' ? 'Tracking ended' : state === 'waiting' ? 'Waiting for location…' : 'Location unavailable';
     if (label) label.textContent = details.message || 'Waiting for first location…';
@@ -839,7 +1480,7 @@ function renderTrackingState(state,details) {
     ? 'Last successful update '+ageText(details.age_ms)+(Number.isFinite(details.accuracy_m)?' · Accuracy ±'+Math.round(details.accuracy_m)+' m':'')
     : 'No fresh GPS update received yet.';
   if (connection) connection.textContent = details.statusError
-    ? 'Booking status refresh is delayed; retrying safely.'
+    ? 'Booking status refresh is delayed. Check your connection or open Booking History to see the current status.'
     : 'The worker must keep the booking page visible; background tabs or a locked screen may delay updates.';
 }
 window.FixItCustomerGPS = FixItCustomerTracking.start({
@@ -849,14 +1490,21 @@ window.FixItCustomerGPS = FixItCustomerTracking.start({
   requestState: <?= json_encode($arrivalRequestState) ?>,
   endpoint: <?= json_encode(BASE_URL . '/api/geofence.php') ?>,
   statusEndpoint: <?= json_encode(BASE_URL . '/api/booking_status.php') ?>,
-  intervalMs: POLL_INTERVAL,
+  intervalMs: 3000,
   maxAccuracy: <?= MAX_ARRIVAL_ACCURACY_METERS ?>,
   retryElement: document.getElementById('customerTrackingRetry'),
   onLocation: setWorkerLocation,
   onState: renderTrackingState,
+  onStatus: status => {
+    if (status.status === 'arrived' || status.worker_arrival_confirmed_at !== <?= json_encode($specificTravelAuth['worker_arrival_confirmed_at'] ?? null) ?>) { location.reload(); return; }
+    const eta = document.getElementById('specificReportedEta');
+    if (eta && status.reported_expected_arrival_at) eta.textContent = 'Latest worker-reported arrival: ' + status.reported_expected_arrival_at + '.';
+    if (status.delay_remedy_available && document.querySelector('[data-delay-remedy-pending]')) location.reload();
+  },
   reload: () => location.reload()
 });
 window.addEventListener('pagehide',clearWorkerLocation,{once:true});
+}
 </script>
 <?php endif; ?>
 

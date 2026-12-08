@@ -46,6 +46,9 @@ function getAuditActionDetails(string $action): array {
         'booking.overtime_confirmed'     => ['label' => 'Overtime Confirmed',          'badge' => 'badge-info'],
         'booking.billing_adjustment'     => ['label' => 'Billing Adjusted',            'badge' => 'badge-info'],
         'booking.refund_issued'          => ['label' => 'Refund Issued',               'badge' => 'badge-warning'],
+        'category.archived'              => ['label' => 'Category Archived',           'badge' => 'badge-neutral'],
+        'category.created'               => ['label' => 'Category Created',            'badge' => 'badge-success'],
+        'category.updated'               => ['label' => 'Category Updated',            'badge' => 'badge-info'],
     ];
 
     if (isset($map[$action])) {

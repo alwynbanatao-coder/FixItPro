@@ -9,12 +9,12 @@
 // Local development may use HTTP, but only with a loopback hostname.
 define('APP_ENV', 'development');
 define('APP_URL', 'http://localhost');
-define('BASE_URL', '/Skilledworkers2');
+define('BASE_URL', '/Skilledworkers2-backup-20261122');
 
 // Database Configuration (Optional overrides)
 // define('DB_HOST', '127.0.0.1');
 // define('DB_PORT', 3307);
-// define('DB_NAME', 'skilledworkers');
+// define('DB_NAME', 'skilledworker_backupdb');
 // define('DB_USER', 'root');
 // define('DB_PASS', '');
 
@@ -33,3 +33,9 @@ define('SMTP_APP_PASSWORD', 'your-16-char-app-password');
 
 // Replace with a monitored address before publishing the legal pages.
 define('LEGAL_CONTACT_EMAIL', 'privacy-contact@example.invalid');
+
+// Optional reverse geocoder must be self-hosted/private-network and Nominatim-compatible.
+// define('PRIVATE_REVERSE_GEOCODER_URL', 'http://127.0.0.1:8080/reverse');
+
+// Unified Specific-Service Booking Cutover (disabled by default; enable only after owner approval and schema verification)
+// define('SPECIFIC_QUOTE_CUTOVER_ENABLED', true);

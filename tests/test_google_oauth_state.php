@@ -19,6 +19,7 @@ foreach (['google_login.php', 'includes/auth.php', 'includes/mailer.php'] as $re
 }
 
 copy($sourceRoot . '/includes/auth_workflows.php', $includeRoot . '/auth_workflows.php');
+copy($sourceRoot . '/includes/customer_declarations.php', $includeRoot . '/customer_declarations.php');
 copy($sourceRoot . '/includes/profile_uploads.php', $includeRoot . '/profile_uploads.php');
 copy($sourceRoot . '/includes/upload_helper.php', $includeRoot . '/upload_helper.php');
 $dbPath = $tempRoot . DIRECTORY_SEPARATOR . 'synthetic_test';
@@ -83,7 +84,6 @@ function loginUser(array $user): void {
 function flash(string $type, string $message): void { $_SESSION['flash'] = [$type, $message]; }
 function redirect(string $path): void { header('Location: ' . $path); exit; }
 function redirectToDashboard(): void { redirect('/customer/dashboard.php'); }
-function verifyTrustedDeviceToken(int $userId): bool { return false; }
 function getDB(): PDO {
     static $pdo = null;
     if ($pdo === null) {

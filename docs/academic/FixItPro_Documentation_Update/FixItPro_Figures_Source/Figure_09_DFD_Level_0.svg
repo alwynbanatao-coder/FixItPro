@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1000" viewBox="0 0 1800 1000">
+<rect width="1800" height="1000" fill="white"/>
+<text x="55" y="61" text-anchor="start" font-family="Arial" font-size="31" font-weight="700" fill="#203247">Data flow diagram level 0</text>
+<line x1="55" y1="82" x2="1745" y2="82" stroke="#A9BBC9" stroke-width="2"/>
+<text x="55" y="107" text-anchor="start" font-family="Arial" font-size="16" font-weight="400" fill="#536A7E">Context diagram: a single Process 0 boundary</text>
+<rect x="680" y="325" width="450" height="310" rx="14" fill="#E8F3F0" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="698" y="367" text-anchor="start" font-family="Arial" font-size="28" font-weight="700" fill="#255C83">Process 0 FixItPro System</text>
+<text x="698" y="401" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Accounts, recommendations, bookings,</text>
+<text x="698" y="430" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">tracking, cash acknowledgment and</text>
+<text x="698" y="459" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">records</text>
+<rect x="70" y="175" width="330" height="130" rx="14" fill="#EAF3F8" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="88" y="212" text-anchor="start" font-family="Arial" font-size="23" font-weight="700" fill="#255C83">Customer</text>
+<text x="88" y="246" text-anchor="start" font-family="Arial" font-size="17" font-weight="400" fill="#203247">External entity</text>
+<rect x="70" y="680" width="330" height="130" rx="14" fill="#EAF3F8" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="88" y="717" text-anchor="start" font-family="Arial" font-size="23" font-weight="700" fill="#255C83">Worker</text>
+<text x="88" y="751" text-anchor="start" font-family="Arial" font-size="17" font-weight="400" fill="#203247">External entity</text>
+<rect x="1390" y="175" width="330" height="130" rx="14" fill="#EAF3F8" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="1408" y="212" text-anchor="start" font-family="Arial" font-size="23" font-weight="700" fill="#255C83">Administrator</text>
+<text x="1408" y="246" text-anchor="start" font-family="Arial" font-size="17" font-weight="400" fill="#203247">External entity</text>
+<rect x="1390" y="680" width="330" height="130" rx="14" fill="#EAF3F8" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="1408" y="717" text-anchor="start" font-family="Arial" font-size="23" font-weight="700" fill="#255C83">Verified external services</text>
+<text x="1408" y="751" text-anchor="start" font-family="Arial" font-size="17" font-weight="400" fill="#203247">External entity</text>
+<line x1="400" y1="250" x2="680" y2="385" stroke="#255C83" stroke-width="2"/>
+<polygon points="680.0,385.0 668.0,385.6 673.0,375.2" fill="#255C83"/>
+<text x="540.0" y="313.5" text-anchor="middle" font-family="Arial" font-size="16" font-weight="400" fill="#536A7E">Requests / selections</text>
+<line x1="680" y1="445" x2="400" y2="290" stroke="#255C83" stroke-width="2"/>
+<polygon points="400.0,290.0 412.0,290.1 406.4,300.1" fill="#255C83"/>
+<text x="540.0" y="363.5" text-anchor="middle" font-family="Arial" font-size="16" font-weight="400" fill="#536A7E">Results / status</text>
+<line x1="400" y1="745" x2="680" y2="570" stroke="#255C83" stroke-width="2"/>
+<polygon points="680.0,570.0 674.1,580.5 668.0,570.7" fill="#255C83"/>
+<text x="540.0" y="653.5" text-anchor="middle" font-family="Arial" font-size="16" font-weight="400" fill="#536A7E">Offers / GPS / cash</text>
+<line x1="680" y1="625" x2="400" y2="800" stroke="#255C83" stroke-width="2"/>
+<polygon points="400.0,800.0 405.9,789.5 412.0,799.3" fill="#255C83"/>
+<text x="540.0" y="708.5" text-anchor="middle" font-family="Arial" font-size="16" font-weight="400" fill="#536A7E">Assignments / status</text>
+<line x1="1390" y1="250" x2="1130" y2="385" stroke="#255C83" stroke-width="2"/>
+<polygon points="1130.0,385.0 1136.7,375.0 1142.0,385.3" fill="#255C83"/>
+<text x="1260.0" y="313.5" text-anchor="middle" font-family="Arial" font-size="16" font-weight="400" fill="#536A7E">Decisions</text>
+<line x1="1130" y1="445" x2="1390" y2="290" stroke="#255C83" stroke-width="2"/>
+<polygon points="1390.0,290.0 1383.9,300.3 1378.0,290.5" fill="#255C83"/>
+<text x="1260.0" y="363.5" text-anchor="middle" font-family="Arial" font-size="16" font-weight="400" fill="#536A7E">Queues / reports</text>
+<line x1="1390" y1="745" x2="1130" y2="570" stroke="#255C83" stroke-width="2"/>
+<polygon points="1130.0,570.0 1141.9,571.1 1135.5,580.7" fill="#255C83"/>
+<text x="1260.0" y="653.5" text-anchor="middle" font-family="Arial" font-size="16" font-weight="400" fill="#536A7E">Location / email</text>
+<line x1="1130" y1="625" x2="1390" y2="800" stroke="#255C83" stroke-width="2"/>
+<polygon points="1390.0,800.0 1378.1,798.9 1384.5,789.3" fill="#255C83"/>
+<text x="1260.0" y="708.5" text-anchor="middle" font-family="Arial" font-size="16" font-weight="400" fill="#536A7E">Requests / messages</text>
+</svg>

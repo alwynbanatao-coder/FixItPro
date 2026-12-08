@@ -5,6 +5,8 @@ if (PHP_SAPI !== 'cli') {
     exit("CLI only.\n");
 }
 
+require_once __DIR__ . '/release_filter.php';
+
 if (!class_exists(ZipArchive::class)) {
     fwrite(STDERR, "The PHP zip extension is required to build a release archive.\n");
     exit(1);
@@ -22,49 +24,13 @@ $archivePath = $dist . DIRECTORY_SEPARATOR . 'fixitpro-release-' . $timestamp . 
 $manifestPath = $dist . DIRECTORY_SEPARATOR . 'fixitpro-release-' . $timestamp . '.manifest.txt';
 $archiveEntries = [];
 
-function includeReleaseFile(string $relativePath): bool {
-    $path = str_replace('\\', '/', $relativePath);
-    if (str_starts_with($path, 'storage/')) {
-        return in_array($path, ['storage/.htaccess', 'storage/index.php'], true);
-    }
-
-    $segments = explode('/', $path);
-    $excludedDirectories = ['.git', '.vscode', 'docs', 'dist', 'scratch', 'storage', 'tests', 'tools'];
-    foreach ($segments as $segment) {
-        if (in_array($segment, $excludedDirectories, true)) {
-            return false;
-        }
-    }
-
-    if ($path === '.env' || preg_match('/\.(?:log|bak|dump|zip|7z|rar)$/i', $path)) {
-        return false;
-    }
-    if ($path === 'database_schema_and_erd.txt') {
-        return false;
-    }
-    if ($path === 'includes/config.local.php') {
-        return false;
-    }
-    if (str_starts_with($path, 'db/') && !in_array($path, ['db/install.sql', 'db/.htaccess'], true)) {
-        return false;
-    }
-    if (str_starts_with($path, 'assets/uploads/')) {
-        return basename($path) === '.htaccess'
-            || $path === 'assets/uploads/FixitProLogo-removebg-preview.png';
-    }
-    if (str_ends_with($path, '.md') && $path !== 'README.md') {
-        return false;
-    }
-
-    return true;
-}
-
 $iterator = new RecursiveIteratorIterator(
     new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS),
     RecursiveIteratorIterator::LEAVES_ONLY
 );
 foreach ($iterator as $file) {
-    if (!$file->isFile()) {
+    // Never package file symlinks that could read outside the project root.
+    if ($file->isLink() || !$file->isFile()) {
         continue;
     }
     $relativePath = str_replace(

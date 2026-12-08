@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/includes/auth.php';
 require_once __DIR__ . '/includes/mailer.php';
+require_once __DIR__ . '/includes/customer_profile.php';
 redirectIfLoggedIn();
 $mode = $_SESSION['otp_mode'] ?? '';
 $subject = $mode === 'register' ? ($_SESSION['pending_register'] ?? null) : ($_SESSION['pending_user'] ?? null);
@@ -8,6 +9,12 @@ if (!in_array($mode, ['login','register','email_verify'], true) || !is_array($su
     clearAuthChallenge();
     flash('info', 'Please start registration or sign-in to request a verification code.');
     redirect('/login.php');
+}
+if ($mode === 'register' && ($restartReason = pendingRegistrationRestartReason($subject)) !== null) {
+    $restartRole = ($subject['role'] ?? null) === 'worker' ? 'worker' : 'customer';
+    clearAuthChallenge();
+    flash('error', $restartReason);
+    redirect('/register.php?role=' . $restartRole);
 }
 $OTP_EXPIRY=300; $RESEND_COOLDOWN=60; $MAX_ATTEMPTS=3; $error='';
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -25,9 +32,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($mode === 'register') {
             $user=registerVerifiedAccount(getDB(), $subject);
             loginUser($user);
-            flash('success', $user['role'] === ROLE_WORKER
-                ? 'Email verified and account created. Complete your worker profile and wait for administrator approval before accepting jobs.'
-                : 'Email verified and account created. Welcome to FixItPro!');
+            if ($user['role'] === ROLE_CUSTOMER) {
+                if (customerProfileAddressSchemaReady(getDB())) {
+                    $_SESSION['customer_profile_setup_pending'] = true;
+                    flash('success', 'Email verified and account created. Complete your customer profile and saved service address before booking.');
+                    redirect('/customer/profile.php?setup=1');
+                }
+                // Keep legacy onboarding operational until the approved additive migration is applied.
+                flash('success', 'Email verified and account created. Welcome to FixItPro!');
+            } else {
+                flash('success', 'Email verified and account created. Complete your worker profile and wait for administrator approval before accepting jobs.');
+            }
         } else {
             $user=currentAuthAccount(getDB(), $subject, true);
             loginUser($user);
@@ -124,24 +139,24 @@ include __DIR__ . '/includes/header.php';
     text-align: center;
     font-size: 1.6rem;
     font-weight: 700;
+    font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
-    border-radius: 12px;
+    border-radius: var(--radius-md);
     border: 2px solid var(--border);
-    background: var(--bg-secondary);
+    background: var(--bg-card);
     color: var(--text-primary);
     outline: none;
-    transition: border-color .2s, box-shadow .2s, transform .1s;
+    transition: border-color .2s, box-shadow .2s;
     -webkit-appearance: none;
     appearance: none;
 }
 .otp-box:focus {
     border-color: var(--color-primary);
-    box-shadow: 0 0 0 3px rgba(59,130,246,.2);
-    transform: scale(1.05);
+    box-shadow: var(--focus-ring);
 }
 .otp-box.filled {
-    border-color: rgba(59,130,246,.6);
-    background: rgba(59,130,246,.08);
+    border-color: var(--color-primary);
+    background: var(--color-primary-subtle);
 }
 .otp-box.error-shake {
     animation: shake .4s cubic-bezier(.36,.07,.19,.97);
@@ -215,13 +230,18 @@ include __DIR__ . '/includes/header.php';
 .mode-badge.register-mode { background: rgba(139,92,246,.12); color: #a78bfa; border: 1px solid rgba(139,92,246,.25); }
 </style>
 
-<div class="otp-wrapper">
+<main class="otp-wrapper" id="main-content" tabindex="-1">
   <div class="hero-bg" style="position:fixed">
     <div class="hero-orb hero-orb-1" style="opacity:.06"></div>
     <div class="hero-orb hero-orb-2" style="opacity:.06"></div>
     <div class="hero-orb hero-orb-3" style="opacity:.04"></div>
   </div>
 
+  <aside class="otp-brand" aria-label="Verification guidance">
+    <a href="<?= BASE_URL ?>/"><img src="<?= BASE_URL ?>/assets/uploads/FixitProLogo-removebg-preview.png" alt="FixItPro" class="brand-logo"></a>
+    <h2>Secure your FixItPro account.</h2>
+    <p>Enter the code sent to your email. Keep it private and complete verification before continuing.</p>
+  </aside>
   <div class="otp-container animate-up">
 
     <!-- Logo + Heading -->
@@ -236,12 +256,6 @@ include __DIR__ . '/includes/header.php';
         </span>
       </div>
       <h1 style="font-size:1.6rem;margin-bottom:.375rem"><?= $mode === 'login' ? 'Two-Step Verification' : 'Verify Your Email' ?></h1>
-      <p style="color:var(--text-muted);font-size:.9rem">
-        Code sent to <strong style="color:var(--text-primary)"><?= e($maskedEmail) ?></strong>
-        <?php if ($isDemoForwarded): ?>
-          <br><small style="color:var(--color-primary);font-size:.82rem">(Demo account forwarded to your Gmail: <?= e($maskedDestination) ?>)</small>
-        <?php endif; ?>
-      </p>
     </div>
 
     <!-- Error -->
@@ -262,7 +276,7 @@ include __DIR__ . '/includes/header.php';
 
       <!-- 6-box OTP input -->
       <div class="otp-input-section">
-        <span class="otp-input-label">Enter your code</span>
+        <label class="otp-input-label" for="otp-0">Enter your six-digit code</label>
         <div class="otp-boxes" id="otpBoxes">
           <input class="otp-box" type="text" inputmode="numeric" pattern="[0-9]" maxlength="1" autocomplete="off" id="otp-0" aria-label="Digit 1">
           <input class="otp-box" type="text" inputmode="numeric" pattern="[0-9]" maxlength="1" autocomplete="off" id="otp-1" aria-label="Digit 2">
@@ -293,7 +307,7 @@ include __DIR__ . '/includes/header.php';
         <button type="submit" class="btn btn-primary btn-full btn-lg" id="verifyBtn"
           <?= ($expired || $attemptsLeft <= 0) ? 'disabled' : '' ?>>
           <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="margin-right:.5rem"><path d="M20 6L9 17l-5-5"/></svg>
-          Verify &amp; <?= $modeLabel ?>
+          <?= $mode === 'email_verify' ? 'Verify Email' : ($mode === 'register' ? 'Verify &amp; Create Account' : 'Verify &amp; Sign In') ?>
         </button>
       </form>
 
@@ -317,7 +331,7 @@ include __DIR__ . '/includes/header.php';
       </div>
     </div>
   </div>
-</div>
+</main>
 
 <script>
 // ── Configuration ──────────────────────────────────────────

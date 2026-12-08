@@ -1,0 +1,902 @@
+<?php
+require_once __DIR__.'/includes/auth.php';
+requireLogin();require_once __DIR__.'/includes/classes/QuotationRequestService.php';require_once __DIR__.'/includes/classes/BookingCancellation.php';require_once __DIR__.'/includes/classes/SpecificQuoteTravelService.php';
+$pdo=getDB();$requestsEnabled=QuotationRequestService::enabled($pdo);
+$actor=getCurrentUser();$role=$actor['role'];if(!in_array($role,['customer','worker','admin'],true)){http_response_code(403);exit;}
+$service=new QuotationRequestService($pdo);$error='';$bid=filter_var($_GET['id']??0,FILTER_VALIDATE_INT,['options'=>['min_range'=>0]]);if($bid===false){http_response_code(400);exit('Invalid request.');}
+if(!$requestsEnabled){
+    if($_SERVER['REQUEST_METHOD']==='POST'||isset($_GET['new'])){http_response_code(403);exit('Specific-service requests are staged for the isolated test environment.');}
+    if($bid>0?!QuotationRequestService::readOnlyBookingAccessible($pdo,$bid,$role,(int)$actor['id']):!QuotationRequestService::hasReadOnlyListRecords($pdo,$role,(int)$actor['id'])){
+        http_response_code(403);exit('Specific-service requests are staged for the isolated test environment.');
+    }
+}
+if($_SERVER['REQUEST_METHOD']==='POST'){
+    verifyCsrf();
+    try{
+        $action=$_POST['action']??'';
+        $prepared=false;
+        $publishedQuotationId=0;
+        if($action==='prepare'&&$role==='customer'){
+            SpecificServiceDiscovery::ids($_POST['services']??null);
+            if(!isWithinBacolodBoundary($_POST['lat']??null,$_POST['lng']??null))throw new DomainException('Choose a service location inside Bacolod City.');
+            $prepared=true;
+        }
+        elseif($action==='create')$bid=$service->create($_POST);
+        elseif($action==='offer')$publishedQuotationId=$service->offer($bid,$_POST);
+        elseif($action==='revise_offer')$service->reviseOffer($bid,$_POST);
+        elseif($action==='accept')$service->accept($bid,(int)($_POST['quotation_id']??0));
+        elseif($action==='cancel_pending')(new SpecificQuoteTravelService($pdo))->cancelBeforeDeparture($bid,is_string($_POST['reason']??null)?$_POST['reason']:'');
+        elseif(in_array($action,['reject','withdraw','decline'],true))$service->respond($bid,(int)($_POST['quotation_id']??0),$action,QuotationRequestService::text($_POST['reason']??null,1000));
+        else throw new DomainException('Acceptance and arbitrary transitions are unavailable.');
+        if(!$prepared){
+            $redirect=BASE_URL.'/quotation_requests.php?id='.$bid;
+            if($publishedQuotationId>0)$redirect.='#quotation-'.$publishedQuotationId;
+            header('Location: '.$redirect);
+            exit;
+        }
+    }catch(DomainException|InvalidArgumentException $e){$error=$e->getMessage();}catch(Throwable $e){$error='The request could not be saved. Refresh and try again.';}
+}
+$detail=null;if($bid){try{$detail=$service->view($bid,!$requestsEnabled);}catch(DomainException $e){http_response_code(403);exit('Request unavailable.');}}
+$workerCancellationPolicy=null;
+$workerCancellationPolicyUnavailable=false;
+$workerCancellationAgreementRequired=false;
+if($detail&&$role==='worker'&&!empty($detail['cancellation_policy_version'])){
+    try{
+        $workerCancellationPolicy=BookingCancellation::policy($pdo,(string)$detail['cancellation_policy_version']);
+        if(!$workerCancellationPolicy)throw new RuntimeException('Booking cancellation policy is unavailable.');
+        $workerCancellationAgreementRequired=!BookingCancellation::workerAcknowledged($pdo,(int)$actor['id'],(string)$detail['cancellation_policy_version']);
+    }catch(Throwable $exception){
+        $workerCancellationPolicyUnavailable=true;
+        error_log('Quotation request could not verify the worker cancellation policy.');
+    }
+}
+$bookingComplaints=[];
+$ownGeneralComplaint=false;
+if($detail&&in_array($role,['customer','worker'],true)){
+    $complaintsStmt=$pdo->prepare("SELECT c.id,c.complainant_id,c.subject,c.complaint_type,c.status,c.created_at,cu.role AS complainant_role
+        FROM complaints c JOIN users cu ON cu.id=c.complainant_id
+        WHERE c.booking_id=? AND c.dispute_scope='general' ORDER BY c.id DESC");
+    $complaintsStmt->execute([$bid]);
+    $bookingComplaints=$complaintsStmt->fetchAll(PDO::FETCH_ASSOC);
+    foreach($bookingComplaints as $complaint)if((int)$complaint['complainant_id']===(int)$actor['id'])$ownGeneralComplaint=true;
+}
+// Validation sees original input. Only string-safe values may be redisplayed.
+foreach(['worker_id','preferred_at','proposed_at','description','request_key','services','barangay','street','house_or_landmark','lat','lng'] as $field)if(isset($_POST[$field])&&!is_string($_POST[$field]))$_POST[$field]='';
+if(isset($_POST['quantities']))$_POST['quantities']=is_array($_POST['quantities'])?array_map(static fn($v)=>is_string($v)?$v:'',$_POST['quantities']):[];
+foreach(['worker_id','preferred_at','lat','lng','services'] as $field)if(isset($_GET[$field])&&!is_string($_GET[$field]))$_GET[$field]='';
+$newSelection=$_POST['services']??($_GET['services']??'');try{$newSelectedIds=SpecificServiceDiscovery::ids($newSelection);}catch(DomainException $e){$newSelectedIds=[];}
+$newWorkerId=$_POST['worker_id']??($_GET['worker_id']??'');
+$workerName='';
+if(ctype_digit((string)$newWorkerId)&&(int)$newWorkerId>0){
+    $wq=$pdo->prepare("SELECT name FROM users WHERE id=? AND role='worker' AND is_active=1");
+    $wq->execute([(int)$newWorkerId]);
+    $workerName=(string)($wq->fetchColumn()?:'');
+}
+$discoveryReturnParams=[];
+if($newSelectedIds)$discoveryReturnParams['services']=implode(',',$newSelectedIds);
+elseif($detail&&!empty($detail['services']))$discoveryReturnParams['services']=implode(',',array_map(static fn($s)=>(int)$s['service_id'],$detail['services']));
+if($workerName!==''&&ctype_digit((string)$newWorkerId)&&(int)$newWorkerId>0)$discoveryReturnParams['worker_id']=(int)$newWorkerId;
+$discoverBackUrl=BASE_URL.'/customer/discover.php'.($discoveryReturnParams?'?'.http_build_query($discoveryReturnParams):'');
+$schedulingMode=is_string($_POST['scheduling_mode']??null)?$_POST['scheduling_mode']:(is_string($_GET['scheduling_mode']??null)?$_GET['scheduling_mode']:'specific');
+if(!in_array($schedulingMode,['specific','preferred_period','next_available'],true))$schedulingMode='specific';
+$preferredDate=is_string($_POST['preferred_date']??null)?$_POST['preferred_date']:(is_string($_GET['preferred_date']??null)?$_GET['preferred_date']:'');
+$preferredPeriod=is_string($_POST['preferred_period']??null)?$_POST['preferred_period']:(is_string($_GET['preferred_period']??null)?$_GET['preferred_period']:'anytime');
+if(!in_array($preferredPeriod,['morning','afternoon','anytime'],true))$preferredPeriod='anytime';
+$selectedSuggestionAt=is_string($_POST['preferred_at']??null)?$_POST['preferred_at']:'';
+$requestedAt=is_string($_POST['requested_at']??null)?$_POST['requested_at']:'';
+if($requestedAt===''&&is_string($_GET['preferred_at']??null))$requestedAt=$_GET['preferred_at'];
+if($requestedAt===''&&is_string($_GET['date']??null)&&is_string($_GET['slot']??null)&&preg_match('/^\d{4}-\d{2}-\d{2}$/',$_GET['date'])&&preg_match('/^\d{2}:\d{2}$/',$_GET['slot']))$requestedAt=$_GET['date'].' '.$_GET['slot'].':00';
+if($requestedAt===''&&$schedulingMode==='specific')$requestedAt=$selectedSuggestionAt;
+$atDate='';$atSlot='';
+if(preg_match('/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}):\d{2}$/',$requestedAt,$m)){$atDate=$m[1];$atSlot=$m[2];}
+$scheduleMinDate=(new DateTimeImmutable('today',new DateTimeZone('Asia/Manila')))->format('Y-m-d');
+if($role==='customer'&&isset($_GET['new'])&&$requestsEnabled&&$_SERVER['REQUEST_METHOD']!=='POST'&&$workerName===''){
+    header('Location: '.$discoverBackUrl,true,303);
+    exit;
+}
+$pageTitle=$role==='worker'?'Incoming Requests & Quotations':'Specific-service requests and quotations';
+$extraHead='<link rel="stylesheet" href="'.e(BASE_URL).'/assets/vendor/leaflet/leaflet.css">';
+if($role==='customer')$extraHead.='<link rel="stylesheet" href="'.e(BASE_URL).'/assets/css/customer_phase2b.css?v='.filemtime(__DIR__.'/assets/css/customer_phase2b.css').'">';
+elseif($role==='worker')$extraHead.='<link rel="stylesheet" href="'.e(BASE_URL).'/assets/css/worker_phase3a.css?v='.filemtime(__DIR__.'/assets/css/worker_phase3a.css').'">';
+include __DIR__.'/includes/header.php';
+?>
+<div class="page-header <?= $role==='worker'?'worker-requests-header':'' ?>"><div><h1><?= $role==='worker'?'Incoming Requests':'Specific-service requests' ?></h1><p><?= $role==='worker'?'Review new service requests, send transparent quotations, and manage accepted work.':'Review the agreed scope, proposed changes and decisions for this booking.' ?></p></div></div>
+<?php if(!$requestsEnabled):?><div class="alert alert-info" role="status">Specific-service rollout is currently disabled for new requests. Showing authorized read-only access to your existing quotation records.</div><?php endif ?>
+<?php if($error):?><div class="alert alert-danger" role="alert"><?= e($error) ?></div><?php endif ?>
+<?php if(!$detail&&isset($_GET['new'])&&$role==='customer'&&$requestsEnabled&&$workerName===''):?><div class="alert alert-info" role="status">Choose services and an eligible worker in discovery before starting a request. <a href="<?= e($discoverBackUrl) ?>">Go to service discovery</a></div><?php endif ?>
+<nav class="quotation-page-actions" aria-label="Quotation navigation">
+  <a class="btn <?= (!$detail && !isset($_GET['new'])) ? 'btn-primary' : 'btn-outline' ?> btn-sm" href="<?= e(BASE_URL) ?>/quotation_requests.php">All requests</a>
+  <?php if($role==='customer'): ?>
+    <?php if($requestsEnabled && !$detail): ?><a class="btn btn-ghost btn-sm" href="<?= e($discoverBackUrl) ?>">Change service selection</a><?php endif ?>
+    <a class="btn btn-ghost btn-sm" href="<?= e(BASE_URL) ?>/customer/history.php">Booking History</a>
+  <?php elseif($role==='worker'): ?>
+    <a class="btn btn-ghost btn-sm" href="<?= e(BASE_URL) ?>/worker/dashboard.php">Worker Dashboard</a>
+  <?php else: ?>
+    <a class="btn btn-ghost btn-sm" href="<?= e(BASE_URL) ?>/admin/bookings.php">Booking Monitor</a>
+  <?php endif ?>
+</nav>
+<?php if(!$detail&&isset($_GET['new'])&&$role==='customer'&&$requestsEnabled&&$workerName!==''):
+$selection=$newSelection;$selected=$newSelectedIds;
+$defaults=loadCustomerProfileAddress($pdo,(int)$actor['id']);$defaultAddrParts=customerProfileAddressParts($defaults);$defaultLandmark=($defaultAddrParts['house']??'')!==''?$defaultAddrParts['house']:($defaultAddrParts['legacy_landmark']??'');$worker=$newWorkerId;$key=$_POST['request_key']??bin2hex(random_bytes(16));
+$requestCatalog=$pdo->query('SELECT s.*,c.name category_name FROM service_catalog s JOIN categories c ON c.id=s.category_id WHERE s.is_active=1 AND s.available_for_new_bookings=1 AND c.is_active=1 ORDER BY c.id,s.id')->fetchAll();
+$requestChoice=static function(array $s,bool $checked):string {
+    $sid=(int)$s['id'];
+    $quantity=is_scalar($_POST['quantities'][$sid]??null)?(string)$_POST['quantities'][$sid]:'1';
+    return '<label class="quotation-service-choice" data-request-service-row><span><input type="checkbox" class="request-service" value="'.$sid.'" '.($checked?'checked':'').'> '.e($s['category_name'].' — '.$s['name']).'</span><span>Quantity <input aria-label="'.e($s['name'].' quantity').'" class="form-control" name="quantities['.$sid.']" inputmode="decimal" value="'.e($quantity).'" '.($checked?'':'disabled').'></span><small>'.e($s['reference_price_unit']??'Job').'</small></label>';
+};
+?>
+<div class="card" style="padding:1.25rem;">
+<form method="post" id="create-quotation-request-form" data-suggestions-url="<?= e(BASE_URL) ?>/api/appointment_suggestions.php"><input type="hidden" name="csrf_token" value="<?= e(csrf()) ?>"><input type="hidden" name="action" value="create"><input type="hidden" name="request_key" value="<?= e($key) ?>"><input type="hidden" name="worker_id" value="<?= e((string)$worker) ?>">
+<div class="alert alert-info" role="status" style="margin-bottom:1rem;">Selected worker: <strong><?= e($workerName) ?></strong></div>
+<fieldset class="quotation-selected-services" id="request-selected-services"><legend>Requested services and quantities</legend>
+<?php foreach($requestCatalog as $s)if(in_array((int)$s['id'],$selected,true))echo $requestChoice($s,true); ?>
+<p id="request-empty-services" <?= $selected?'hidden':'' ?>>Select a service below to continue.</p>
+</fieldset>
+<details class="p6-disclosure quotation-more-services" <?= !$selected?'open':'' ?>><summary>Add or change services</summary><div class="quotation-more-services-list" id="request-other-services">
+<?php foreach($requestCatalog as $s)if(!in_array((int)$s['id'],$selected,true))echo $requestChoice($s,false); ?>
+</div></details><input type="hidden" name="services" id="request-services" value="<?= e(is_string($selection)?$selection:'') ?>">
+<div class="form-group" style="margin-bottom:1rem;"><label>Job description and instructions (at least 5 words)<textarea class="form-control" name="description" required maxlength="2000" rows="3"><?= e($_POST['description']??'') ?></textarea></label></div>
+<fieldset class="quick-schedule">
+  <legend>Scheduling preference</legend>
+  <label for="req-scheduling-mode">What works best for you?</label>
+  <select class="form-control" id="req-scheduling-mode" name="scheduling_mode">
+    <option value="specific" <?= $schedulingMode==='specific'?'selected':'' ?>>A specific date and time</option>
+    <option value="preferred_period" <?= $schedulingMode==='preferred_period'?'selected':'' ?>>A preferred date and time of day</option>
+    <option value="next_available" <?= $schedulingMode==='next_available'?'selected':'' ?>>The next available appointment</option>
+  </select>
+  <div class="quick-schedule-fields" id="req-specific-fields" <?= $schedulingMode==='specific'?'':'hidden' ?>>
+    <label for="req-specific-date">Preferred date</label>
+    <input class="form-control" type="date" id="req-specific-date" min="<?= e($scheduleMinDate) ?>" value="<?= e($atDate) ?>" <?= $schedulingMode==='specific'?'required':'disabled' ?>>
+    <label for="req-specific-slot">Preferred start time</label>
+    <select class="form-control" id="req-specific-slot" <?= $schedulingMode==='specific'?'required':'disabled' ?>>
+      <option value="">Choose a time</option>
+      <?php foreach(AppointmentValidator::STANDARD_SLOTS as $slot): ?><option value="<?= e($slot) ?>" <?= $atSlot===$slot?'selected':'' ?>><?= e(date('g:i A',strtotime($slot))) ?></option><?php endforeach ?>
+    </select>
+  </div>
+  <div class="quick-schedule-fields" id="req-preferred-fields" <?= $schedulingMode==='preferred_period'?'':'hidden' ?>>
+    <label for="req-preferred-date">Preferred date</label>
+    <input class="form-control" type="date" id="req-preferred-date" name="preferred_date" min="<?= e($scheduleMinDate) ?>" value="<?= e($preferredDate) ?>" <?= $schedulingMode==='preferred_period'?'required':'disabled' ?>>
+    <label for="req-preferred-period">Preferred time of day</label>
+    <select class="form-control" id="req-preferred-period" name="preferred_period" <?= $schedulingMode==='preferred_period'?'':'disabled' ?>>
+      <option value="anytime" <?= $preferredPeriod==='anytime'?'selected':'' ?>>Any time</option>
+      <option value="morning" <?= $preferredPeriod==='morning'?'selected':'' ?>>Morning</option>
+      <option value="afternoon" <?= $preferredPeriod==='afternoon'?'selected':'' ?>>Afternoon</option>
+    </select>
+  </div>
+  <p class="quick-schedule-help" id="req-schedule-help">Choose a preference and review the worker’s suggested times. Your request does not reserve an appointment.</p>
+  <div class="quick-schedule-actions">
+    <button class="btn btn-outline" type="button" id="req-find-suggestions" aria-controls="req-suggestions">Find appointment times</button>
+  </div>
+  <input type="hidden" id="req-preferred-at" name="preferred_at" value="<?= e($selectedSuggestionAt) ?>">
+  <input type="hidden" id="req-requested-at" name="requested_at" value="<?= e($requestedAt) ?>">
+  <div class="quick-schedule-suggestions" id="req-suggestions" role="status" aria-live="polite" aria-atomic="true" hidden></div>
+</fieldset>
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:.75rem;margin-bottom:1rem;">
+<label>Barangay<select class="form-control" name="barangay"><?php foreach(customerProfileBarangays() as $b):?><option <?= $b===($_POST['barangay']??$defaults['default_barangay']??'')?'selected':'' ?>><?= e($b) ?></option><?php endforeach ?></select></label>
+<?php foreach(['street'=>['Street',$defaultAddrParts['street']??''],'house_or_landmark'=>['House or landmark',$defaultLandmark]] as $field=>[$label,$value]):?><label><?= e($label) ?><input class="form-control" id="request-<?= $field ?>" name="<?= $field ?>" value="<?= e((string)($_POST[$field]??$value)) ?>" required></label><?php endforeach ?>
+</div>
+<div id="request-map" style="height:280px;margin:.75rem 0;border-radius:var(--radius-md);overflow:hidden;border:1px solid var(--border);"></div>
+<p id="request-map-status" role="status" style="color:var(--text-secondary);font-size:.875rem;">Tap the map to refine the service pin, then confirm it below.</p>
+<details class="p6-disclosure quotation-coordinate-fallback" id="request-coordinate-fallback"><summary>Map unavailable? Enter the pin coordinates</summary><div class="quotation-coordinate-fields">
+<?php foreach(['lat'=>['Service latitude',$_GET['lat']??$defaults['default_lat']??''],'lng'=>['Service longitude',$_GET['lng']??$defaults['default_lng']??'']] as $field=>[$label,$value]):?><label><?= e($label) ?><input class="form-control" id="request-<?= $field ?>" name="<?= $field ?>" value="<?= e((string)($_POST[$field]??$value)) ?>" required></label><?php endforeach ?>
+</div></details>
+<label style="display:block;margin-bottom:1rem;"><input type="checkbox" name="pin_confirmed" value="1" required> I confirm this pin identifies the service destination.</label>
+<label style="display:block;margin-bottom:.6rem;">Who will receive the worker?<select class="form-control" name="recipient_mode" id="request-recipient-mode"><option value="self" <?= ($_POST['recipient_mode']??'self')==='self'?'selected':'' ?>>Myself</option><option value="adult" <?= ($_POST['recipient_mode']??'')==='adult'?'selected':'' ?>>Authorized adult recipient</option></select></label>
+<div id="request-recipient-details" class="quotation-recipient-details" <?= ($_POST['recipient_mode']??'self')==='adult'?'':'hidden' ?>><label>Adult recipient name<input class="form-control" name="recipient_name" maxlength="150" value="<?= e(is_scalar($_POST['recipient_name']??null)?(string)$_POST['recipient_name']:'') ?>"></label><label>Recipient mobile<input class="form-control" name="recipient_phone" value="<?= e(is_scalar($_POST['recipient_phone']??null)?(string)$_POST['recipient_phone']:'') ?>"></label><label class="quotation-recipient-consent"><input type="checkbox" name="recipient_consent" value="1" <?= !empty($_POST['recipient_consent'])?'checked':'' ?>> I confirm the adult recipient's status, consent and permission to arrange this service.</label></div>
+<button class="btn btn-primary">Submit Quotation Request</button></form>
+</div>
+<script src="<?= e(BASE_URL) ?>/assets/vendor/leaflet/leaflet.js"></script>
+<script src="<?= e(BASE_URL) ?>/assets/js/service_area.js"></script>
+<script src="<?= e(BASE_URL) ?>/assets/js/map_controller.js?v=<?= filemtime(__DIR__ . '/assets/js/map_controller.js') ?>"></script>
+<script>
+const createForm=document.getElementById('create-quotation-request-form');
+const syncServices=()=>{const selected=[];document.querySelectorAll('[data-request-service-row]').forEach(row=>{const checked=row.querySelector('.request-service').checked;row.querySelector('input[name^="quantities["]').disabled=!checked;if(checked)selected.push(row.querySelector('.request-service').value);(checked?document.getElementById('request-selected-services'):document.getElementById('request-other-services')).append(row);});document.getElementById('request-services').value=selected.join(',');document.getElementById('request-empty-services').hidden=selected.length>0;};
+document.querySelectorAll('.request-service').forEach(el=>el.addEventListener('change',syncServices));
+const schedulingMode=document.getElementById('req-scheduling-mode');
+const specificFields=document.getElementById('req-specific-fields'),preferredFields=document.getElementById('req-preferred-fields');
+const specificDate=document.getElementById('req-specific-date'),specificSlot=document.getElementById('req-specific-slot');
+const preferredDateInput=document.getElementById('req-preferred-date'),preferredPeriodInput=document.getElementById('req-preferred-period');
+const requestedAtInput=document.getElementById('req-requested-at'),selectedAtInput=document.getElementById('req-preferred-at');
+const scheduleHelp=document.getElementById('req-schedule-help'),suggestionsRegion=document.getElementById('req-suggestions');
+const findSuggestionsButton=document.getElementById('req-find-suggestions');
+let suggestionSequence=0,suggestionController=null;
+const currentRequestedAt=()=>schedulingMode.value==='specific'&&specificDate.value&&specificSlot.value?specificDate.value+' '+specificSlot.value+':00':'';
+const clearSuggestions=()=>{
+  suggestionSequence++;
+  suggestionController?.abort();
+  suggestionController=null;
+  selectedAtInput.value='';
+  suggestionsRegion.replaceChildren();
+  suggestionsRegion.hidden=true;
+  findSuggestionsButton.disabled=false;
+  findSuggestionsButton.removeAttribute('aria-busy');
+};
+const syncSchedulingMode=()=>{
+  const mode=schedulingMode.value,specific=mode==='specific',preferred=mode==='preferred_period';
+  specificFields.hidden=!specific;
+  specificDate.disabled=!specific;specificDate.required=specific;
+  specificSlot.disabled=!specific;specificSlot.required=specific;
+  preferredFields.hidden=!preferred;
+  preferredDateInput.disabled=!preferred;preferredDateInput.required=preferred;
+  preferredPeriodInput.disabled=!preferred;
+  requestedAtInput.value=currentRequestedAt();
+  scheduleHelp.textContent=specific
+    ? 'Choose your preferred date and start time. We’ll check the worker’s full appointment availability.'
+    : preferred
+      ? 'Choose a preferred date and time of day. Suggestions are not reservations.'
+      : 'We’ll suggest the next eligible times based on this worker’s schedule. No appointment is reserved yet.';
+};
+const invalidateSchedule=()=>{syncSchedulingMode();clearSuggestions();};
+schedulingMode.addEventListener('change',invalidateSchedule);
+for(const field of [specificDate,specificSlot,preferredDateInput,preferredPeriodInput])field.addEventListener('change',invalidateSchedule);
+const selectSuggestion=(choice,button,buttons)=>{
+  selectedAtInput.value=choice.scheduled_at;
+  buttons.forEach(option=>option.setAttribute('aria-pressed',String(option===button)));
+  scheduleHelp.textContent='Selected '+choice.label+'. This is a requested time, not a reservation; the appointment is confirmed only if you accept the worker’s quotation.';
+};
+const showScheduleError=message=>{
+  suggestionsRegion.replaceChildren();
+  suggestionsRegion.hidden=false;
+  suggestionsRegion.textContent=message;
+};
+const loadAppointmentSuggestions=async(preserveSelection=false)=>{
+  const mode=schedulingMode.value,requestedAt=currentRequestedAt();
+  const preferredDate=preferredDateInput.value,preferredPeriod=preferredPeriodInput.value;
+  if(mode==='specific'&&!requestedAt){showScheduleError('Choose the specific date and start time you prefer before searching.');(specificDate.value?specificSlot:specificDate).focus();return;}
+  if(mode==='preferred_period'&&!preferredDate){showScheduleError('Choose a preferred date before searching.');preferredDateInput.focus();return;}
+  const previousSelection=preserveSelection?selectedAtInput.value:'';
+  const sequence=++suggestionSequence;
+  suggestionController?.abort();
+  suggestionController=new AbortController();
+  const controller=suggestionController;
+  selectedAtInput.value='';
+  requestedAtInput.value=requestedAt;
+  suggestionsRegion.replaceChildren();
+  suggestionsRegion.hidden=false;
+  suggestionsRegion.textContent='Checking this worker’s schedule…';
+  findSuggestionsButton.disabled=true;
+  findSuggestionsButton.setAttribute('aria-busy','true');
+  try{
+    const body=new URLSearchParams({
+      worker_id:createForm.querySelector('[name="worker_id"]').value,
+      duration_minutes:'120',
+      scheduling_mode:mode,
+      preferred_date:mode==='preferred_period'?preferredDate:'',
+      preferred_period:mode==='preferred_period'?preferredPeriod:'',
+      preferred_at:mode==='specific'?requestedAt:''
+    });
+    const response=await fetch(createForm.dataset.suggestionsUrl,{
+      method:'POST',
+      headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'},
+      body,
+      signal:controller.signal
+    });
+    const data=await response.json().catch(()=>({}));
+    if(sequence!==suggestionSequence)return;
+    if(!response.ok||!data.success)throw new Error(data.error||'Could not load appointment suggestions. Please try again.');
+    const choices=[
+      ...(Array.isArray(data.preferred)?data.preferred:[]).map(item=>({...item,kind:'preferred'})),
+      ...(Array.isArray(data.alternatives)?data.alternatives:[]).map(item=>({...item,kind:'alternative'}))
+    ].filter(item=>typeof item.scheduled_at==='string'&&typeof item.label==='string');
+    suggestionsRegion.replaceChildren();
+    const intro=document.createElement('p');
+    intro.className='quick-schedule-help';
+    intro.textContent=data.preferred_unavailable
+      ?'Your preferred time is unavailable. Review and choose one of these alternatives.'
+      :mode==='next_available'
+        ?'Choose the next eligible appointment or another available time.'
+        :'Choose the preferred time or another available option.';
+    suggestionsRegion.append(intro);
+    if(!choices.length){
+      const empty=document.createElement('p');
+      empty.textContent='No eligible appointment times were found. Try another preference or check again later.';
+      suggestionsRegion.append(empty);
+      return;
+    }
+    const buttons=[];
+    choices.forEach(choice=>{
+      const option=document.createElement('button');
+      option.type='button';
+      option.className='quick-schedule-option';
+      option.setAttribute('aria-pressed','false');
+      const label=document.createElement('strong');
+      label.textContent=choice.kind==='alternative'?'Alternative':mode==='next_available'?'Next available':'Preferred';
+      const time=document.createElement('span');
+      time.textContent=choice.label;
+      option.append(label,time);
+      option.addEventListener('click',()=>selectSuggestion(choice,option,buttons));
+      buttons.push(option);
+      suggestionsRegion.append(option);
+    });
+    const retained=previousSelection&&choices.find(choice=>choice.scheduled_at===previousSelection);
+    if(retained){
+      const index=choices.indexOf(retained);
+      selectSuggestion(retained,buttons[index],buttons);
+    }else if(previousSelection){
+      const stale=document.createElement('p');
+      stale.textContent='Your previously selected time is no longer available. Choose a current option above.';
+      suggestionsRegion.prepend(stale);
+    }else{
+      const preferredIndex=choices.findIndex(choice=>choice.kind==='preferred');
+      if(preferredIndex>=0)selectSuggestion(choices[preferredIndex],buttons[preferredIndex],buttons);
+    }
+  }catch(error){
+    if(sequence!==suggestionSequence||error.name==='AbortError')return;
+    showScheduleError(error.message||'Appointment suggestions are temporarily unavailable. Please try again.');
+  }finally{
+    if(sequence===suggestionSequence){
+      findSuggestionsButton.disabled=false;
+      findSuggestionsButton.removeAttribute('aria-busy');
+      suggestionController=null;
+    }
+  }
+};
+findSuggestionsButton.addEventListener('click',()=>loadAppointmentSuggestions());
+createForm.addEventListener('submit',event=>{
+  syncServices();
+  if(!selectedAtInput.value){
+    event.preventDefault();
+    showScheduleError('Select a currently suggested appointment time before submitting your request.');
+    findSuggestionsButton.focus();
+  }
+});
+syncSchedulingMode();
+if(selectedAtInput.value)loadAppointmentSuggestions(true);
+const lat=document.getElementById('request-lat'),lng=document.getElementById('request-lng');
+const coordinateFallback=document.getElementById('request-coordinate-fallback'),mapStatus=document.getElementById('request-map-status');
+for(const field of [lat,lng]){
+  field.addEventListener('invalid',()=>{coordinateFallback.open=true;});
+  field.addEventListener('input',()=>{document.querySelector('[name=pin_confirmed]').checked=false;mapStatus.textContent='Pin coordinates changed. Confirm the destination below.';});
+}
+const recipientMode=document.getElementById('request-recipient-mode'),recipientDetails=document.getElementById('request-recipient-details');
+const syncRecipient=()=>{const adult=recipientMode.value==='adult';recipientDetails.hidden=!adult;recipientDetails.querySelectorAll('input').forEach(input=>{input.disabled=!adult;input.required=adult;});};
+recipientMode.addEventListener('change',syncRecipient);syncRecipient();
+try{
+  if(typeof L!=='undefined'){
+    const map=L.map('request-map').setView([Number(lat.value)||10.6765,Number(lng.value)||122.9509],13);
+    const tiles=window.FixItMap?window.FixItMap.attachTileLayer(map,'request-map',null)
+      :L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap contributors'}).addTo(map);
+    tiles?.on('tileerror',()=>{mapStatus.textContent='Map background unavailable. Verify the address and enter the pin coordinates below.';coordinateFallback.open=true;});
+    const marker=L.marker(map.getCenter()).addTo(map);
+    if(window.FixItServiceArea) FixItServiceArea.addLandOverlay(map,<?= json_encode(getBacolodLandDisplay(), JSON_HEX_TAG|JSON_HEX_AMP) ?>);
+    else L.polygon(<?= json_encode(getBacolodBoundaryPolygon()) ?>,{color:'#EA580C',weight:2,fillOpacity:.04}).addTo(map);
+    const syncManualPin=()=>{const latitude=Number(lat.value),longitude=Number(lng.value);if(Number.isFinite(latitude)&&Number.isFinite(longitude)&&Math.abs(latitude)<=90&&Math.abs(longitude)<=180){marker.setLatLng([latitude,longitude]);map.panTo([latitude,longitude]);mapStatus.textContent='Pin moved to entered coordinates. Check the location and confirm it below.';}};
+    lat.addEventListener('change',syncManualPin);lng.addEventListener('change',syncManualPin);
+    map.on('click',ev=>{marker.setLatLng(ev.latlng);lat.value=ev.latlng.lat.toFixed(8);lng.value=ev.latlng.lng.toFixed(8);document.querySelector('[name=pin_confirmed]').checked=false;mapStatus.textContent='Pin moved. Check the location and confirm it below.';});
+  }else{mapStatus.textContent='Map unavailable. Enter the pin coordinates below.';coordinateFallback.open=true;}
+}catch(e){mapStatus.textContent='Map unavailable. Enter the pin coordinates below.';coordinateFallback.open=true;}
+</script>
+<?php elseif($detail):
+$partyStmt=$pdo->prepare('SELECT u_c.name AS customer_name, u_w.name AS worker_name FROM users u_c, users u_w WHERE u_c.id=? AND u_w.id=?');
+$partyStmt->execute([(int)$detail['customer_id'],(int)$detail['worker_id']]);
+$parties=$partyStmt->fetch() ?: ['customer_name'=>'Customer','worker_name'=>'Worker'];
+$dStatus = (string)($detail['status'] ?? 'quotation_pending');
+$hasOfferedQuote = false;
+$customerOffer = null;
+foreach ($detail['quotes'] as $qq) {
+    if (($qq['effective_status'] ?? '') === 'offered') {
+        $hasOfferedQuote = true;
+        if ($role === 'customer' && $dStatus === 'quotation_pending' && $customerOffer === null) $customerOffer = $qq;
+    }
+}
+$displayQuoteDate = static function($value): string {
+    $timestamp = strtotime((string)$value);
+    return $timestamp === false ? (string)$value : date('M j, Y · g:i A', $timestamp);
+};
+$displayQuoteQuantity = static function($value, $unit): string {
+    $quantity = rtrim(rtrim(number_format((float)$value, 3, '.', ''), '0'), '.');
+    return $quantity.' '.(strcasecmp((string)$unit, 'Job') === 0 ? 'job' : (string)$unit);
+};
+$lcStep = match ($dStatus) {
+    'quotation_pending' => 1,
+    'accepted' => 2,
+    'arrived' => 3,
+    'in_progress' => 4,
+    'completed' => 5,
+    default => 0,
+};
+$nextTitle = 'Booking Status: ' . ucwords(str_replace('_', ' ', $dStatus));
+$nextDesc = '';
+$nextHref = '';
+$nextBtn = '';
+if ($dStatus === 'quotation_pending') {
+    if ($role === 'worker') {
+        $nextTitle = $hasOfferedQuote ? 'Waiting for customer decision' : 'Next step: Send a quotation';
+        $nextDesc = $hasOfferedQuote
+            ? 'Your quote is waiting for the customer. Withdraw the active quote before sending a replacement.'
+            : 'Set a price for each service, choose a proposed appointment, then review and send your quote.';
+    } elseif ($role === 'customer') {
+        $nextTitle = $hasOfferedQuote ? 'Next step: Review & accept the quotation' : 'Waiting for worker quotation';
+        $nextDesc = $hasOfferedQuote ? 'Review the itemized price breakdown below and accept to reserve your appointment.' : 'Your worker is reviewing the job details and preparing a quotation.';
+    }
+} elseif (in_array($dStatus, ['accepted', 'arrived', 'in_progress', 'completed'], true)) {
+    $nextTitle = match ($dStatus) {
+        'accepted' => 'Next step: Travel readiness & departure',
+        'arrived' => 'Next step: Mutual safety acknowledgment',
+        'in_progress' => 'Next step: Service execution & completion',
+        'completed' => 'Next step: Cash settlement & review',
+    };
+    if ($role === 'customer') {
+        $nextDesc = 'Manage travel readiness, live tracking, safety checks, completion confirmation, cash acknowledgment, and review in one place.';
+        $nextHref = BASE_URL . '/customer/tracking.php?id=' . (int)$detail['id'];
+        $nextBtn = 'Open Live Tracking & Next Action →';
+    } elseif ($role === 'worker') {
+        $nextDesc = 'Manage readiness, departure, arrival, safety acknowledgment, completion report, cash receipt, and review from your active job workspace.';
+        $nextHref = BASE_URL . '/worker/dashboard.php?booking_id=' . (int)$detail['id'];
+        $nextBtn = 'Open Active Job Workspace →';
+    }
+}
+?>
+<?php if ($lcStep > 0): ?>
+<div class="lifecycle-stepper" aria-label="Booking progress">
+  <?php foreach ([1=>'1. Quotation', 2=>'2. Travel & Arrival', 3=>'3. Safety Check', 4=>'4. Work & Completion', 5=>'5. Cash & Review'] as $sNum => $sLabel):
+    $sCls = $sNum < $lcStep ? 'is-done' : ($sNum === $lcStep ? 'is-current' : '');
+  ?>
+    <div class="lifecycle-step <?= $sCls ?>"><span class="lifecycle-step-num"><?= $sNum < $lcStep ? '✓' : $sNum ?></span><span><?= e($sLabel) ?></span></div>
+  <?php endforeach ?>
+</div>
+<?php endif ?>
+
+<?php if ($nextDesc !== ''): ?>
+<div class="quote-next-action-card" role="region" aria-label="Next recommended action">
+  <div>
+    <strong style="display:block;font-size:1rem;"><?= e($nextTitle) ?></strong>
+    <span style="font-size:.88rem;color:var(--text-secondary);"><?= e($nextDesc) ?></span>
+    <?php if ($customerOffer): ?>
+      <div class="quotation-offer-preview">
+        <span><small>Worker-proposed appointment · reserved only if accepted</small><strong><?= e($displayQuoteDate($customerOffer['proposed_scheduled_at'])) ?></strong></span>
+        <span><small>Total quotation</small><strong>₱<?= number_format((float)$customerOffer['total_amount'], 2) ?></strong></span>
+      </div>
+    <?php endif ?>
+  </div>
+  <?php if ($customerOffer): ?><a class="btn btn-primary btn-sm" href="#quotation-<?= (int)$customerOffer['id'] ?>">Review full offer</a><?php endif ?>
+  <?php if ($nextHref !== ''): ?>
+    <a class="btn btn-primary btn-sm" href="<?= e($nextHref) ?>"><?= e($nextBtn) ?></a>
+  <?php endif ?>
+</div>
+<?php endif ?>
+
+<section class="card" style="padding:1.25rem;margin-bottom:1.25rem;">
+<div style="display:flex;justify-content:space-between;align-items:center;gap:.75rem;flex-wrap:wrap;margin-bottom:.75rem;">
+  <h2 style="margin:0;">Request #<?= (int)$detail['id'] ?> — <span data-status="<?= e($detail['status']) ?>"><?= e(ucwords(str_replace('_',' ',$detail['status']))) ?></span></h2>
+  <?php if(in_array($role,['customer','worker'],true)): ?>
+    <a href="<?= e(BASE_URL) ?>/chat.php?booking_id=<?= (int)$detail['id'] ?>" class="btn btn-outline btn-sm">Message <?= e($role==='customer'?$parties['worker_name']:$parties['customer_name']) ?></a>
+  <?php endif ?>
+</div>
+<p style="margin:0 0 .5rem;color:var(--text-secondary);">Customer: <strong><?= e($parties['customer_name']) ?></strong> · Worker: <strong><?= e($parties['worker_name']) ?></strong></p>
+<h3 style="font-size:1rem;margin:.75rem 0 .5rem;">Agreed / Requested Service Scope</h3>
+<ul style="margin:0 0 .75rem;padding-left:1.25rem;"><?php foreach($detail['services'] as $s):?><li><?= e($s['service_name_snapshot'].' × '.$displayQuoteQuantity($s['quantity'],$s['quantity_unit'])) ?><?php if(!$s['eligibility']['eligible']):?><p class="alert alert-warning"><?= e($s['eligibility']['reason']) ?></p><?php endif ?></li><?php endforeach ?></ul>
+<p style="margin:0 0 .5rem;"><strong>Job description:</strong> <?= e($detail['notes']) ?></p>
+<p style="margin:0 0 .75rem;color:var(--text-secondary);"><?= $detail['reservation_confirmed_at'] ? 'Confirmed appointment' : 'Selected request time (not reserved)' ?>: <strong><?= e($displayQuoteDate($detail['scheduled_at'])) ?></strong> · <?= e($detail['address']) ?></p>
+<?php if(!empty($detail['scheduling_preference'])):
+  $schedulePreference=$detail['scheduling_preference'];
+  $scheduleMode=(string)$schedulePreference['scheduling_mode'];
+  $scheduleDescription=match($scheduleMode) {
+    'specific'=>'Specific date and time: '.(!empty($schedulePreference['requested_at'])?$displayQuoteDate($schedulePreference['requested_at']):'Not recorded'),
+    'preferred_period'=>'Preferred date and time of day: '.(!empty($schedulePreference['preferred_date'])?date('M j, Y',strtotime($schedulePreference['preferred_date'])):'Not set').' · '.ucfirst((string)($schedulePreference['preferred_period']??'anytime')),
+    default=>'Next available appointment',
+  };
+?>
+<?php if($scheduleMode!=='specific'||($schedulePreference['requested_at']??null)!==($schedulePreference['selected_suggestion_at']??null)||($detail['reservation_confirmed_at']&&$detail['scheduled_at']!==$schedulePreference['selected_suggestion_at'])): ?>
+<p style="margin:0 0 .75rem;color:var(--text-secondary);">Customer schedule preference: <strong><?= e($scheduleDescription) ?></strong>
+  · <?= $detail['reservation_confirmed_at'] ? 'Originally selected request time' : 'Selected request time (not reserved)' ?>: <strong><?= e($displayQuoteDate($schedulePreference['selected_suggestion_at'])) ?></strong>
+  <?php if(!empty($schedulePreference['requested_at'])&&$schedulePreference['requested_at']!==$schedulePreference['selected_suggestion_at']): ?><span>(alternative selected)</span><?php endif ?>
+</p>
+<?php endif ?>
+<?php endif ?>
+<?php if($detail['reservation_confirmed_at']):?><p class="alert alert-success">Reservation confirmed on <?= e($displayQuoteDate($detail['reservation_confirmed_at'])) ?> (Accepted quotation #<?= (int)$detail['accepted_quotation_id'] ?>).</p><?php endif ?>
+<?php if($detail['recipient_name']):?><p>Authorized adult recipient: <?= e($detail['recipient_name'].' · '.$detail['recipient_phone']) ?></p><?php endif ?>
+</section>
+<?php
+$quotePriceMeta=[];
+if($role==='worker'){
+  $priceQ=$pdo->prepare('SELECT s.id,s.reference_price_lower,s.reference_price_upper,s.reference_price_unit,ws.starting_price FROM service_catalog s LEFT JOIN worker_profiles wp ON wp.user_id=? LEFT JOIN worker_specific_services ws ON ws.worker_id=wp.id AND ws.service_id=s.id');
+  $priceQ->execute([(int)$detail['worker_id']]);
+  foreach($priceQ->fetchAll() as $priceRow)$quotePriceMeta[(int)$priceRow['id']]=$priceRow;
+}
+?>
+<?php if($requestsEnabled&&$role==='worker'&&$detail['status']==='quotation_pending'): ?>
+<details open class="card worker-quote-editor" id="prepare-quotation" style="padding:1rem;margin-bottom:1rem;"><summary><strong>Send a quote</strong></summary>
+<p><?= $hasOfferedQuote ? 'An active quote is already waiting for the customer. Withdraw it in Quotation History before sending a replacement.' : 'Set a labor price for each service, choose a proposed appointment, then review the total and send it. The time is booked only if the customer accepts.' ?></p>
+<form method="post" id="worker-offer-form"><input type="hidden" name="csrf_token" value="<?= e(csrf()) ?>"><input type="hidden" name="action" value="offer">
+<?php if($workerCancellationPolicyUnavailable): ?>
+<div class="alert alert-danger" role="alert">The cancellation policy could not be verified. Do not send a quotation; refresh the page or contact support.</div>
+<?php elseif($workerCancellationPolicy): ?>
+<details class="p6-disclosure" style="margin-bottom:.75rem;"><summary>Cancellation, no-show and rescheduling policy v<?= e($workerCancellationPolicy['version']) ?></summary>
+  <p><?= e($workerCancellationPolicy['summary']) ?></p>
+  <div style="white-space:pre-wrap;"><?= e($workerCancellationPolicy['policy_text']) ?></div>
+  <a href="<?= e(BASE_URL) ?>/terms.php?policy_version=<?= rawurlencode($workerCancellationPolicy['version']) ?>" target="_blank" rel="noopener">Open full policy (new tab)</a>
+</details>
+<?php if($workerCancellationAgreementRequired): ?>
+<input type="hidden" name="cancellation_policy_version" value="<?= e($workerCancellationPolicy['version']) ?>">
+<label style="display:block;margin:0 0 .85rem;"><input type="checkbox" name="cancellation_policy_agreed" value="1" required> I have read and agree to the cancellation policy before sending this quotation.</label>
+<?php endif; ?>
+<?php endif; ?>
+<?php
+$offerRetry=$error!==''&&($_POST['action']??'')==='offer';
+$postedOfferLabor=$offerRetry&&is_array($_POST['labor']??null)?$_POST['labor']:[];
+$postedOfferQty=$offerRetry&&is_array($_POST['quantities']??null)?$_POST['quantities']:[];
+$postedOfferAt=$offerRetry&&is_string($_POST['proposed_at']??null)?$_POST['proposed_at']:(string)$detail['scheduled_at'];
+$proposedDate='';$proposedTime='';
+if(preg_match('/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}):\d{2}$/',$postedOfferAt,$proposedAtParts)){$proposedDate=$proposedAtParts[1];$proposedTime=$proposedAtParts[2];}
+$offerMinDate=(new DateTimeImmutable('today',new DateTimeZone('Asia/Manila')))->format('Y-m-d');
+?>
+<fieldset style="margin-bottom:.75rem;"><legend>1. Set a labor price for each service</legend><p>Job services use one fixed price automatically. For other services, choose one total price or a rate per unit. Materials are added separately.</p>
+<?php foreach($detail['services'] as $s):
+$sid=(int)$s['service_id'];$isJob=strcasecmp((string)$s['quantity_unit'],'Job')===0;$retryEntry=is_array($postedOfferLabor[$sid]??null)?$postedOfferLabor[$sid]:[];$retryMethod=is_scalar($retryEntry['method']??null)?(string)$retryEntry['method']:'fixed';$retryAmount=is_scalar($retryEntry['amount']??null)?(string)$retryEntry['amount']:'';$retryScope=is_scalar($retryEntry['scope_note']??null)?(string)$retryEntry['scope_note']:'';$retryQuantity=is_scalar($postedOfferQty[$sid]??null)?(string)$postedOfferQty[$sid]:(string)$s['quantity'];
+if($isJob&&is_numeric($retryQuantity)&&(float)$retryQuantity===floor((float)$retryQuantity))$retryQuantity=(string)(int)$retryQuantity;
+?>
+<fieldset class="hybrid-quotation-service" data-hybrid-line data-job="<?= $isJob?'1':'0' ?>" data-unit="<?= e($s['quantity_unit']) ?>" data-min="<?= e((string)($quotePriceMeta[$sid]['reference_price_lower']??'')) ?>" data-max="<?= e((string)($quotePriceMeta[$sid]['reference_price_upper']??'')) ?>" data-ceiling="<?= e((string)$s['quantity']) ?>">
+<legend><?= e($s['service_name_snapshot']) ?> <span class="text-muted">· <?= e($s['quantity_unit']) ?></span></legend>
+<p class="text-muted">Allowed labor price: ₱<?= number_format((float)($quotePriceMeta[$sid]['reference_price_lower']??0),2) ?>–₱<?= number_format((float)($quotePriceMeta[$sid]['reference_price_upper']??0),2) ?> per <?= e($s['quantity_unit']) ?>. Starting price: <?= isset($quotePriceMeta[$sid]['starting_price'])?'₱'.number_format((float)$quotePriceMeta[$sid]['starting_price'],2):'Unavailable' ?> (guide only).</p>
+<p class="text-muted">Customer requested: <strong><?= e($displayQuoteQuantity($s['quantity'],$s['quantity_unit'])) ?></strong></p>
+<label style="display:block;margin:.5rem 0;"><?= $isJob ? 'Number of jobs in this quote' : 'Quantity in this quote (' . e($s['quantity_unit']) . ')' ?><input class="form-control" name="quantities[<?= $sid ?>]" type="number" inputmode="decimal" min="0.001" step="0.001" value="<?= e($retryQuantity) ?>" required></label>
+<label data-quantity-reason-wrap hidden>Why is this quantity higher than requested?<textarea class="form-control" name="labor[<?= $sid ?>][quantity_reason]" maxlength="500" placeholder="Explain what changed and why."><?= e(is_scalar($retryEntry['quantity_reason']??null)?(string)$retryEntry['quantity_reason']:'') ?></textarea></label>
+<?php if($isJob): ?><p>Price type: <strong>One fixed total (automatic)</strong></p>
+<?php else: ?><label style="display:block;margin:.5rem 0;">How should labor be priced?<select class="form-control" data-pricing-method name="labor[<?= $sid ?>][method]" required><option value="fixed" <?= $retryMethod==='fixed'?'selected':'' ?>>One total price (Pakyawan)</option><option value="unit_based" <?= $retryMethod==='unit_based'?'selected':'' ?>>Rate per <?= e($s['quantity_unit']) ?></option></select></label><?php endif ?>
+<label style="display:block;margin:.5rem 0;"><span data-amount-label><?= $isJob||$retryMethod==='fixed'?'Total labor price':'Labor price per '.$s['quantity_unit'] ?> (PHP)</span><input class="form-control" name="labor[<?= $sid ?>][amount]" inputmode="decimal" value="<?= e($retryAmount) ?>" required placeholder="0.00"></label>
+<small data-price-error style="display:block;color:var(--danger, #b91c1c);"></small>
+<label for="quote-scope-<?= $sid ?>" style="display:block;margin:.5rem 0;">Work included in this price<textarea class="form-control" id="quote-scope-<?= $sid ?>" aria-describedby="quote-scope-help-<?= $sid ?>" data-scope-note name="labor[<?= $sid ?>][scope_note]" maxlength="1000" <?= $isJob||$retryMethod==='fixed'?'required':'' ?>><?= e($retryScope) ?></textarea></label>
+<small id="quote-scope-help-<?= $sid ?>" data-scope-help style="display:block;margin-top:-.25rem;margin-bottom:.5rem;font-weight:400;color:var(--text-secondary);"><?= $isJob||$retryMethod==='fixed'?'Required for one total price: describe the included work in at least five words.':'Optional for a per-unit rate.' ?></small>
+</fieldset><?php endforeach ?></fieldset>
+<fieldset style="margin-bottom:.75rem;"><legend>2. Choose a proposed appointment and work time</legend>
+<?php $retryDuration=$offerRetry?(int)($_POST['duration_minutes']??0):0; ?>
+<p>Choose when you can do the work and how long it should take.</p>
+<div style="display:flex;gap:.75rem;flex-wrap:wrap;margin-bottom:.5rem;"><label>Estimated work time · hours<input class="form-control" id="offer-duration-hours" type="number" min="0" max="8" value="<?= $retryDuration>0?intdiv($retryDuration,60):0 ?>" required></label><label>Minutes<input class="form-control" id="offer-duration-minutes" type="number" min="0" max="59" step="1" value="<?= $retryDuration>0?$retryDuration%60:0 ?>" required></label></div><input type="hidden" name="duration_minutes" id="offer-duration-total" value="<?= $retryDuration ?>"><small>Enter between 1 minute and 8 hours.</small>
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:.75rem;margin-bottom:.5rem;">
+  <label for="offer-proposed-date">Date you propose<input class="form-control" id="offer-proposed-date" type="date" min="<?= e($offerMinDate) ?>" value="<?= e($proposedDate) ?>" required></label>
+  <label for="offer-proposed-time">Start time you propose<select class="form-control" id="offer-proposed-time" required><option value="">Choose a time</option><?php foreach(AppointmentValidator::STANDARD_SLOTS as $slot): ?><option value="<?= e($slot) ?>" <?= $proposedTime===$slot?'selected':'' ?>><?= e(date('g:i A',strtotime($slot))) ?></option><?php endforeach ?></select></label>
+</div>
+<input type="hidden" id="offer-proposed-at" name="proposed_at" value="<?= e($postedOfferAt) ?>">
+<p class="text-muted">This time is only a proposal. It is booked only after the customer accepts your quote.</p></fieldset>
+<details class="p6-disclosure quotation-optional-materials" style="margin-bottom:.75rem;"><summary><strong>3. Add materials (optional)</strong></summary>
+<fieldset style="margin:.5rem 0 .75rem;"><legend>Materials to include</legend><p>Add materials only if the job needs them. Set customer-supplied materials to ₱0. Sending a quote does not authorize purchases.</p><div id="material-lines"></div><button type="button" class="btn btn-outline" id="add-material">Add a material</button></fieldset></details>
+<h3 style="font-size:1rem;margin:.75rem 0 .4rem;">4. Review the total</h3>
+<div class="quotation-draft-preview" id="offer-total-preview" role="status" aria-live="polite"><span>Estimated quote total</span><strong id="offer-total-value">Enter labor amounts to preview the total</strong><small>Includes labor and worker-supplied materials. The final amount is checked when you send the quote.</small></div>
+<button class="btn btn-primary" <?= $workerCancellationPolicyUnavailable ? 'disabled' : '' ?>>Send quote to customer</button></form></details>
+<details class="card quotation-secondary-action" id="decline-request"><summary>Need to decline this request?</summary><form method="post" class="worker-decline-form"><input type="hidden" name="csrf_token" value="<?= e(csrf()) ?>"><input type="hidden" name="action" value="decline"><label style="display:block;margin-bottom:.5rem;">Reason for declining<textarea class="form-control" name="reason" required></textarea></label><button class="btn btn-outline-danger">Decline request</button></form></details>
+<script>
+let materialIndex=0;const requestedServices=<?= json_encode(array_map(fn($s)=>['id'=>(int)$s['service_id'],'name'=>$s['service_name_snapshot']],$detail['services']),JSON_HEX_TAG|JSON_HEX_AMP) ?>;
+const offerForm=document.getElementById('worker-offer-form'),proposedDateInput=document.getElementById('offer-proposed-date'),proposedTimeInput=document.getElementById('offer-proposed-time'),proposedAtInput=document.getElementById('offer-proposed-at');
+const durationHours=document.getElementById('offer-duration-hours'),durationMinutes=document.getElementById('offer-duration-minutes'),durationTotal=document.getElementById('offer-duration-total');
+const syncDuration=()=>{const hours=Number(durationHours.value),minutes=Number(durationMinutes.value);durationTotal.value=Number.isInteger(hours)&&Number.isInteger(minutes)&&hours>=0&&minutes>=0&&minutes<60?String(hours*60+minutes):'';durationHours.setCustomValidity(hours*60+minutes>=1&&hours*60+minutes<=480?'':'Choose a duration from 1 minute to 8 hours.');};
+durationHours.addEventListener('input',syncDuration);durationMinutes.addEventListener('input',syncDuration);offerForm.addEventListener('submit',syncDuration);syncDuration();
+const syncProposedAt=()=>{proposedAtInput.value=proposedDateInput.value&&proposedTimeInput.value?proposedDateInput.value+' '+proposedTimeInput.value+':00':'';};
+proposedDateInput.addEventListener('change',syncProposedAt);proposedTimeInput.addEventListener('change',syncProposedAt);offerForm.addEventListener('submit',syncProposedAt);syncProposedAt();
+document.querySelectorAll('#prepare-quotation [data-hybrid-line]').forEach(row=>{const method=row.querySelector('[data-pricing-method]'),scope=row.querySelector('[data-scope-note]'),scopeHelp=row.querySelector('[data-scope-help]'),label=row.querySelector('[data-amount-label]');const update=()=>{const fixed=row.dataset.job==='1'||method.value==='fixed';scope.required=fixed;label.textContent=(fixed?'Total labor price':'Labor price per '+row.dataset.unit)+' (PHP)';if(scopeHelp)scopeHelp.textContent=fixed?'Required for one total price: describe the included work in at least five words.':'Optional for a per-unit rate.';};if(method)method.addEventListener('change',update);update();});
+document.getElementById('add-material').addEventListener('click',()=>{const i=materialIndex++,row=document.createElement('fieldset'),legend=document.createElement('legend');legend.textContent='Material '+(i+1);row.append(legend);const label=document.createElement('label');label.textContent='Related requested service';const select=document.createElement('select');select.name=`materials[${i}][service_id]`;select.className='form-control';for(const s of requestedServices){const opt=document.createElement('option');opt.value=s.id;opt.textContent=s.name;select.append(opt);}label.append(select);row.append(label);for(const [field,title] of Object.entries({description:'Material description',quantity:'Quantity',unit:'Unit',unit_amount:'Unit amount (PHP)'})){const l=document.createElement('label');l.textContent=title;const input=document.createElement('input');input.className='form-control';input.name=`materials[${i}][${field}]`;input.required=true;l.append(input);row.append(l);}const supply=document.createElement('select');supply.className='form-control';supply.name=`materials[${i}][supplied_by]`;supply.setAttribute('aria-label','Material supplied by');for(const [value,title] of [['worker','Worker supplied'],['customer','Customer supplied (zero charge)']]){const opt=document.createElement('option');opt.value=value;opt.textContent=title;supply.append(opt);}row.append(supply);const remove=document.createElement('button');remove.type='button';remove.textContent='Remove material';remove.className='btn btn-secondary';remove.onclick=()=>row.remove();row.append(remove);document.getElementById('material-lines').append(row);});
+const offerPreview=document.getElementById('offer-total-value');
+const peso=new Intl.NumberFormat('en-PH',{style:'currency',currency:'PHP'});
+const updateOfferPreview=()=>{
+  let total=0,complete=true;
+  document.querySelectorAll('#prepare-quotation [data-hybrid-line]').forEach(row=>{
+    const amount=row.querySelector('[name$="[amount]"]')?.value;
+    const quantity=row.querySelector('[name^="quantities["]')?.value;
+    const method=row.querySelector('[data-pricing-method]')?.value||'fixed';
+    if(amount===''||quantity===''||!Number.isFinite(Number(amount))||!Number.isFinite(Number(quantity))){complete=false;return;}
+    total+=Number(amount)*(method==='unit_based'?Number(quantity):1);
+  });
+  document.querySelectorAll('#material-lines fieldset').forEach(row=>{
+    if(row.querySelector('[name$="[supplied_by]"]')?.value==='customer')return;
+    const amount=row.querySelector('[name$="[unit_amount]"]')?.value;
+    const quantity=row.querySelector('[name$="[quantity]"]')?.value;
+    if(amount===''||quantity===''||!Number.isFinite(Number(amount))||!Number.isFinite(Number(quantity))){complete=false;return;}
+    total+=Number(amount)*Number(quantity);
+  });
+  offerPreview.textContent=complete?peso.format(total):'Enter labor and material amounts to preview the total';
+};
+offerForm.addEventListener('input',updateOfferPreview);
+offerForm.addEventListener('change',updateOfferPreview);
+offerForm.addEventListener('click',event=>{if(event.target.closest('#add-material, #material-lines button'))queueMicrotask(updateOfferPreview);});
+updateOfferPreview();
+</script>
+<?php endif ?>
+<?php
+$isPreTravelRev = $requestsEnabled && $role === 'worker' && $detail['status'] === 'accepted' && empty($detail['travel_started_at']);
+$varAuthStmt = $isPreTravelRev || ($requestsEnabled && $role === 'worker' && $detail['status'] === 'in_progress')
+    ? $pdo->prepare('SELECT safety_verified_at, work_started_at, completion_status FROM booking_travel_authorizations WHERE booking_id=? ORDER BY id DESC LIMIT 1')
+    : null;
+$varAuth = null;
+if ($varAuthStmt) { $varAuthStmt->execute([$bid]); $varAuth = $varAuthStmt->fetch(PDO::FETCH_ASSOC) ?: null; }
+$isOnSiteVar = $requestsEnabled && $role === 'worker' && $detail['status'] === 'in_progress'
+    && SpecificQuoteTravelService::completionSchemaReady($pdo)
+    && $varAuth && !empty($varAuth['safety_verified_at']) && !empty($varAuth['work_started_at'])
+    && ($varAuth['completion_status'] ?? 'none') === 'none';
+if ($isPreTravelRev || $isOnSiteVar):
+$activeSvcIds=array_map(fn($s)=>(int)$s['service_id'],$detail['services']);
+$activeQtys=[];foreach($detail['services'] as $s)$activeQtys[(int)$s['service_id']]=$s['quantity'];
+$activeMethods=[];$activeScopeNotes=[];$activeLaborAmounts=[];
+foreach($detail['quotes'] as $acceptedQuote)if((int)$acceptedQuote['id']===(int)$detail['accepted_quotation_id']){
+    foreach($acceptedQuote['services'] as $serviceSnapshot)$activeScopeNotes[(int)$serviceSnapshot['service_id']]=(string)($serviceSnapshot['scope_note']??'');
+    foreach($acceptedQuote['items'] as $line)if($line['item_type']==='labor'){$activeMethods[(int)$line['service_id']]=$line['pricing_method']??null;$activeLaborAmounts[(int)$line['service_id']]=(string)$line['unit_amount'];}
+}
+$revRetry = $error !== '' && ($_POST['action'] ?? '') === 'revise_offer';
+$postedQty = $revRetry && is_array($_POST['quantities'] ?? null) ? $_POST['quantities'] : [];
+$postedLabor = $revRetry && is_array($_POST['labor'] ?? null) ? $_POST['labor'] : [];
+$revSelectedIds = $activeSvcIds;
+if ($revRetry) {
+    try { $revSelectedIds = SpecificServiceDiscovery::ids($_POST['services'] ?? ''); }
+    catch (Throwable $e) { $revSelectedIds = $activeSvcIds; }
+}
+$retryMaterials = [];
+if ($revRetry && is_array($_POST['materials'] ?? null)) {
+    foreach ($_POST['materials'] as $row) {
+        if (!is_array($row)) continue;
+        $item = [];
+        foreach (['service_id', 'description', 'quantity', 'unit', 'unit_amount', 'supplied_by'] as $field)
+            $item[$field] = is_scalar($row[$field] ?? null) ? (string)$row[$field] : '';
+        $retryMaterials[] = $item;
+    }
+}
+$revProfileQ=$pdo->prepare('SELECT id FROM worker_profiles WHERE user_id=?');$revProfileQ->execute([(int)$detail['worker_id']]);$revProfileId=(int)$revProfileQ->fetchColumn();
+$revManager=new WorkerSpecificServiceManagement($pdo);
+$revDate=substr((string)$detail['scheduled_at'],0,10);
+$allRevServices=[];$hiddenIneligibleCount=0;
+foreach($pdo->query("SELECT s.*,c.name category_name FROM service_catalog s JOIN categories c ON c.id=s.category_id WHERE s.is_active=1 AND c.is_active=1 AND s.qualification_class<>'professional_authorization' ORDER BY c.id,s.id")->fetchAll() as $s){
+    $sid=(int)$s['id'];
+    $elig=$revProfileId>0&&$revManager->eligibility($revProfileId,$sid,true,null)['eligible']&&$revManager->eligibility($revProfileId,$sid,true,$revDate)['eligible'];
+    if(($elig&&(int)$s['available_for_new_bookings']===1)||in_array($sid,$activeSvcIds,true))$allRevServices[]=$s;else $hiddenIneligibleCount++;
+}
+?>
+<details id="on-site-variation" class="card p6-disclosure" style="padding:1rem;margin-bottom:1rem" <?= $isOnSiteVar ? 'open' : '' ?>><summary><strong><?= $isOnSiteVar ? 'Propose an on-site service variation (requires customer approval)' : 'Prepare a revised quotation (additional services, materials, schedule or address)' ?></strong></summary><p><?= $isOnSiteVar ? 'Appointment time and destination remain locked during active work. Additional services stay staged until the customer approves.' : 'Withdraw any active revision offer first. Pending revisions do not alter the confirmed appointment, address or purchase authorization until the customer approves.' ?></p><?php if($hiddenIneligibleCount>0):?><p style="font-size:.85rem;color:var(--text-secondary);">Showing only your active eligible non-regulated services (<?= $hiddenIneligibleCount ?> unavailable service(s) filtered).</p><?php endif ?>
+<form method="post"><input type="hidden" name="csrf_token" value="<?= e(csrf()) ?>"><input type="hidden" name="action" value="revise_offer"><?php if($isOnSiteVar): ?><input type="hidden" name="on_site_variation" value="1"><?php endif; ?>
+<label style="display:block;margin-bottom:.75rem;">Proposed scope changes and reason for adjustment<textarea class="form-control" name="revision_note" required maxlength="1000"><?= e($revRetry && is_scalar($_POST['revision_note'] ?? null) ? (string)$_POST['revision_note'] : '') ?></textarea></label>
+<fieldset style="margin-bottom:.75rem;"><legend>Services, confirmed quantities and labor pricing</legend><p>Job services use Fixed Price automatically. Fixed amounts are charged once; other units may use a fixed amount or a unit rate. The accepted agreement and appointment remain unchanged until the Customer approves this revision.</p>
+<?php foreach($allRevServices as $s){$sid=(int)$s['id'];$unit=(string)($s['reference_price_unit']??'Job');$isJob=strcasecmp($unit,'Job')===0;$checked=in_array($sid,$revSelectedIds,true);$retryQty=$revRetry && is_scalar($postedQty[$sid]??null)?(string)$postedQty[$sid]:($activeQtys[$sid]??'1');$retryEntry=is_array($postedLabor[$sid]??null)?$postedLabor[$sid]:[];$retryMethod=is_scalar($retryEntry['method']??null)?(string)$retryEntry['method']:($activeMethods[$sid]??'fixed');if(!in_array($retryMethod,['fixed','unit_based'],true))$retryMethod='fixed';$retryAmount=is_scalar($retryEntry['amount']??null)?(string)$retryEntry['amount']:($activeLaborAmounts[$sid]??'');$retryScope=is_scalar($retryEntry['scope_note']??null)?(string)$retryEntry['scope_note']:($activeScopeNotes[$sid]??'');?>
+<div class="quotation-revision-service-row" data-revision-service-row data-job="<?= $isJob?'1':'0' ?>" data-unit="<?= e($unit) ?>" data-min="<?= e((string)($s['reference_price_lower']??'')) ?>" data-max="<?= e((string)($s['reference_price_upper']??'')) ?>" data-ceiling="<?= e((string)($activeQtys[$sid]??'')) ?>"><label><input type="checkbox" class="rev-service" value="<?= $sid ?>" <?= $checked?'checked':'' ?>> <?= e($s['category_name'].' — '.$s['name']) ?></label><p class="text-muted">Allowed labor rate: ₱<?= number_format((float)($s['reference_price_lower']??0),2) ?>–₱<?= number_format((float)($s['reference_price_upper']??0),2) ?> / <?= e($unit) ?> · Your Starting Price: <?= isset($quotePriceMeta[$sid]['starting_price'])?'₱'.number_format((float)$quotePriceMeta[$sid]['starting_price'],2):'Unavailable' ?></p><label>Confirmed quantity / measurement<input class="form-control" data-revision-quantity name="quantities[<?= $sid ?>]" inputmode="decimal" min="0.001" step="0.001" value="<?= e((string)$retryQty) ?>" <?= $checked?'required':'disabled' ?>></label>
+<?php if($isJob):?><p>Pricing method: <strong>Fixed Price (automatic)</strong></p><?php else:?><label>Labor pricing method<select class="form-control" data-pricing-method name="labor[<?= $sid ?>][method]" <?= $checked?'':'disabled' ?>><option value="fixed" <?= $retryMethod==='fixed'?'selected':'' ?>>Fixed Price (Pakyawan)</option><option value="unit_based" <?= $retryMethod==='unit_based'?'selected':'' ?>>Unit-Based Pricing</option></select></label><?php endif ?>
+<label><span data-amount-label><?= $isJob||$retryMethod==='fixed'?'Fixed labor amount':'Labor rate per '.$unit ?> (PHP)</span><input class="form-control" data-revision-labor name="labor[<?= $sid ?>][amount]" inputmode="decimal" value="<?= e($retryAmount) ?>" placeholder="0.00" <?= $checked?'required':'disabled' ?>></label><small data-price-error style="display:block;color:var(--danger, #b91c1c);"></small>
+<label data-quantity-reason-wrap hidden>Why is the quantity above the customer request or approved amount?<textarea class="form-control" name="labor[<?= $sid ?>][quantity_reason]" maxlength="500" placeholder="Explain what measurement or work changed for customer approval." <?= $checked?'':'disabled' ?>><?= e(is_scalar($retryEntry['quantity_reason']??null)?(string)$retryEntry['quantity_reason']:'') ?></textarea></label>
+<label>Included scope and deliverables (at least five words for fixed price)<textarea class="form-control" data-scope-note name="labor[<?= $sid ?>][scope_note]" maxlength="1000" <?= $checked&&($isJob||$retryMethod==='fixed')?'required':'' ?> <?= $checked?'':'disabled' ?>><?= e($retryScope) ?></textarea></label></div>
+<?php } ?></fieldset><input type="hidden" name="services" id="rev-services" value="<?= e(implode(',',$revSelectedIds)) ?>">
+<label style="display:block;margin-bottom:.5rem;">Revised duration (minutes; 1–480)<input class="form-control" name="duration_minutes" type="number" min="1" max="480" value="<?= e($revRetry && is_scalar($_POST['duration_minutes']??null) ? (string)$_POST['duration_minutes'] : '') ?>" required></label>
+<?php if (!$isOnSiteVar): ?>
+<label style="display:block;margin-bottom:.5rem;">Proposed appointment (YYYY-MM-DD HH:MM:SS)<input class="form-control" name="proposed_at" value="<?= e($detail['scheduled_at']) ?>" required></label>
+<label style="display:block;margin-bottom:.5rem;"><input type="checkbox" name="change_address" value="1"> Also propose a mutually agreed Bacolod address change</label>
+<?php endif; ?>
+<?php if (!$isOnSiteVar): ?>
+<label style="display:block;margin-bottom:.5rem;">Proposed Barangay<select class="form-control" name="barangay"><?php foreach(customerProfileBarangays() as $b):?><option <?= $b===($detail['service_barangay']??'')?'selected':'' ?>><?= e($b) ?></option><?php endforeach ?></select></label>
+<label style="display:block;margin-bottom:.5rem;">Proposed Street<input class="form-control" name="street" value="<?= e((string)($detail['service_street']??'')) ?>"></label>
+<label style="display:block;margin-bottom:.5rem;">Proposed House / Landmark<input class="form-control" name="house_or_landmark" value="<?= e((string)($detail['service_house_or_landmark']??'')) ?>"></label>
+<label style="display:block;margin-bottom:.5rem;">Proposed Latitude<input class="form-control" name="lat" value="<?= e((string)($detail['lat']??'')) ?>"></label>
+<label style="display:block;margin-bottom:.5rem;">Proposed Longitude<input class="form-control" name="lng" value="<?= e((string)($detail['lng']??'')) ?>"></label>
+<label style="display:block;margin-bottom:.75rem;"><input type="checkbox" name="pin_confirmed" value="1"> I confirm the proposed destination pin</label>
+<?php else: ?><p class="alert alert-info">Service destination remains <?= e($detail['address']) ?>. Changing the address during active work is unavailable.</p><?php endif; ?>
+<fieldset style="margin-bottom:.75rem;"><legend>Revised itemized materials</legend><div id="rev-material-lines"></div><button type="button" class="btn btn-secondary" id="add-rev-material">Add material</button></fieldset>
+<div class="quotation-draft-preview" role="status" aria-live="polite"><span>Revised quotation total</span><strong id="revision-total-value">Enter labor amounts to preview the total</strong><small>Labor plus separately itemized worker-supplied materials.</small></div>
+<button class="btn btn-primary"><?= $isOnSiteVar ? 'Send variation for customer approval' : 'Send Revised Quotation' ?></button></form></details>
+<script>
+let revMaterialIndex=0;const revServices=<?= json_encode(array_map(fn($s)=>['id'=>(int)$s['id'],'name'=>$s['category_name'].' — '.$s['name']],$allRevServices),JSON_HEX_TAG|JSON_HEX_AMP) ?>;
+const revForm=document.querySelector('#on-site-variation form');
+const syncRevisionServices=()=>{
+  const selected=[];
+  revForm.querySelectorAll('[data-revision-service-row]').forEach(row=>{
+    const checked=row.querySelector('.rev-service').checked;
+    if(checked)selected.push(row.querySelector('.rev-service').value);
+    const quantity=row.querySelector('[data-revision-quantity]'),labor=row.querySelector('[data-revision-labor]'),method=row.querySelector('[data-pricing-method]'),scope=row.querySelector('[data-scope-note]'),label=row.querySelector('[data-amount-label]');
+    quantity.disabled=!checked;quantity.required=checked;labor.disabled=!checked;labor.required=checked;
+    if(method)method.disabled=!checked;
+    scope.disabled=!checked;scope.required=checked&&(row.dataset.job==='1'||method.value==='fixed');
+    label.textContent=(row.dataset.job==='1'||(method&&method.value==='fixed')?'Fixed labor amount':'Labor rate per '+row.dataset.unit)+' (PHP)';
+  });
+  revForm.querySelector('#rev-services').value=selected.join(',');
+};
+revForm.addEventListener('change',event=>{if(event.target.classList.contains('rev-service')||event.target.matches('[data-pricing-method]'))syncRevisionServices();});
+revForm.addEventListener('submit',syncRevisionServices);
+syncRevisionServices();
+document.getElementById('add-rev-material').addEventListener('click',()=>{const i=revMaterialIndex++,row=document.createElement('fieldset'),legend=document.createElement('legend');legend.textContent='Material '+(i+1);row.append(legend);const label=document.createElement('label');label.textContent='Related service';const select=document.createElement('select');select.name=`materials[${i}][service_id]`;select.className='form-control';for(const s of revServices){const opt=document.createElement('option');opt.value=s.id;opt.textContent=s.name;select.append(opt);}label.append(select);row.append(label);for(const [field,title] of Object.entries({description:'Material description',quantity:'Quantity',unit:'Unit',unit_amount:'Unit amount (PHP)'})){const l=document.createElement('label');l.textContent=title;const input=document.createElement('input');input.className='form-control';input.name=`materials[${i}][${field}]`;input.required=true;l.append(input);row.append(l);}const supply=document.createElement('select');supply.className='form-control';supply.name=`materials[${i}][supplied_by]`;supply.setAttribute('aria-label','Material supplied by');for(const [value,title] of [['worker','Worker supplied'],['customer','Customer supplied (zero charge)']]){const opt=document.createElement('option');opt.value=value;opt.textContent=title;supply.append(opt);}row.append(supply);const remove=document.createElement('button');remove.type='button';remove.textContent='Remove material';remove.className='btn btn-secondary';remove.onclick=()=>row.remove();row.append(remove);document.getElementById('rev-material-lines').append(row);});
+const retryRevisionMaterials=<?= json_encode($retryMaterials, JSON_HEX_TAG|JSON_HEX_AMP|JSON_HEX_APOS|JSON_HEX_QUOT) ?>;
+retryRevisionMaterials.forEach((material,index)=>{
+  document.getElementById('add-rev-material').click();
+  const row=document.getElementById('rev-material-lines').lastElementChild;
+  for(const field of ['service_id','description','quantity','unit','unit_amount','supplied_by']){
+    const control=row.querySelector(`[name="materials[${index}][${field}]"]`);
+    if(control && material[field]!=null) control.value=material[field];
+  }
+});
+const revisionTotal=document.getElementById('revision-total-value');
+const refreshRevisionTotal=()=>{
+  let total=0,complete=true;
+  revForm.querySelectorAll('[data-revision-service-row]').forEach(row=>{
+    if(!row.querySelector('.rev-service').checked)return;
+    const amount=row.querySelector('[data-revision-labor]').value,quantity=row.querySelector('[data-revision-quantity]').value;
+    if(amount===''||quantity===''||!Number.isFinite(Number(amount))||!Number.isFinite(Number(quantity))){complete=false;return;}
+    total+=Number(amount)*(row.querySelector('[data-pricing-method]')?.value==='unit_based'?Number(quantity):1);
+  });
+  revForm.querySelectorAll('#rev-material-lines fieldset').forEach(row=>{
+    if(row.querySelector('[name$="[supplied_by]"]')?.value==='customer')return;
+    const amount=row.querySelector('[name$="[unit_amount]"]')?.value,quantity=row.querySelector('[name$="[quantity]"]')?.value;
+    if(amount===''||quantity===''||!Number.isFinite(Number(amount))||!Number.isFinite(Number(quantity))){complete=false;return;}
+    total+=Number(amount)*Number(quantity);
+  });
+  revisionTotal.textContent=complete?new Intl.NumberFormat('en-PH',{style:'currency',currency:'PHP'}).format(total):'Enter labor and material amounts to preview the total';
+};
+revForm.addEventListener('input',refreshRevisionTotal);revForm.addEventListener('change',refreshRevisionTotal);
+revForm.addEventListener('click',event=>{if(event.target.closest('#add-rev-material, #rev-material-lines button'))queueMicrotask(refreshRevisionTotal);});
+refreshRevisionTotal();
+</script>
+<?php endif ?>
+<?php
+$onSiteDecisionReady = false;
+if ($requestsEnabled && $detail['status'] === 'in_progress' && SpecificQuoteTravelService::completionSchemaReady($pdo)) {
+    $decisionAuth = SpecificQuoteTravelService::latestForBooking($pdo, $bid);
+    $onSiteDecisionReady = $decisionAuth && !empty($decisionAuth['safety_verified_at'])
+        && !empty($decisionAuth['work_started_at']) && ($decisionAuth['completion_status'] ?? 'none') === 'none';
+}
+?>
+<h2 id="quotation-history">Quotation history</h2>
+<?php foreach($detail['quotes'] as $quoteIndex => $q):
+  $isRev = $q['supersedes_quotation_id'] !== null;
+  $offeredOnSite = $isRev && $detail['status'] === 'in_progress' && $onSiteDecisionReady
+      && (int)$q['supersedes_quotation_id'] === (int)$detail['accepted_quotation_id'];
+  $canRespond = $requestsEnabled && $q['effective_status'] === 'offered'
+      && ((empty($detail['travel_started_at']) && (($detail['status'] === 'quotation_pending' && !$isRev)
+          || ($detail['status'] === 'accepted' && $isRev))) || $offeredOnSite)
+      && in_array($role, ['customer', 'worker'], true);
+  $quoteMethods=[];foreach($q['items'] as $quoteItem)if($quoteItem['item_type']==='labor')$quoteMethods[(int)$quoteItem['service_id']]=$quoteItem['pricing_method']??null;
+?>
+<details class="card quotation-history-entry" id="quotation-<?= (int)$q['id'] ?>" <?= $quoteIndex === 0 || $canRespond ? 'open' : '' ?>>
+  <summary><span class="quotation-history-title">Quotation #<?= (int)$q['id'] ?> · Version <?= (int)$q['version'] ?><?= $isRev ? ' · Revised offer' : ' · Initial offer' ?></span>
+    <span class="quotation-history-meta"><strong>₱<?= number_format((float)$q['total_amount'], 2) ?></strong><span data-status="<?= e($q['effective_status']) ?>"><?= e(ucwords(str_replace('_', ' ', $q['effective_status']))) ?></span></span></summary>
+  <div class="quotation-history-body">
+    <dl class="quotation-history-facts">
+      <div><dt><?= $q['effective_status'] === 'accepted' ? 'Confirmed appointment' : 'Worker-proposed appointment (reserved only if accepted)' ?></dt><dd><?= e($displayQuoteDate($q['proposed_scheduled_at'])) ?> · <?= (int)$q['estimated_duration_minutes'] ?> min</dd></div>
+      <?php if(!empty($q['proposed_address'])): ?><div><dt>Service destination</dt><dd><?= e($q['proposed_address']) ?></dd></div><?php endif ?>
+      <?php if(!empty($q['revision_note'])): ?><div><dt>What changed</dt><dd><?= e($q['revision_note']) ?></dd></div><?php endif ?>
+      <div><dt><?= $q['effective_status'] === 'accepted' ? 'Original offer deadline' : 'Decision deadline' ?></dt><dd><?= e($displayQuoteDate($q['expires_at'])) ?></dd></div>
+      <?php if(!empty($q['decision_reason'])): ?><div><dt>Decision reason</dt><dd><?= e($q['decision_reason']) ?></dd></div><?php endif ?>
+    </dl>
+    <?php if(!empty($q['services'])): ?><h4>Service scope</h4><ul class="quotation-service-scope"><?php foreach($q['services'] as $qs):
+      $sid=(int)$qs['service_id'];$method=$quoteMethods[$sid]??null;$methodLabel=$method==='fixed'?'Fixed Price':($method==='unit_based'?'Unit-Based Pricing':'Legacy quotation pricing');$requested=$qs['requested_quantity']??$qs['quantity'];
+    ?><li><strong><?= e($qs['service_name_snapshot']) ?></strong>
+      <p>Pricing method: <?= e($methodLabel) ?> · Requested: <?= e($displayQuoteQuantity($requested,$qs['quantity_unit'])) ?> · Confirmed: <?= e($displayQuoteQuantity($qs['quantity'],$qs['quantity_unit'])) ?></p>
+      <?php if(!empty($qs['included_work_snapshot'])):?><p>Catalog included work: <?= e($qs['included_work_snapshot']) ?></p><?php endif ?>
+      <?php if(!empty($qs['scope_limitations_snapshot'])):?><p>Scope limitations: <?= e($qs['scope_limitations_snapshot']) ?></p><?php endif ?>
+      <?php if(!empty($qs['scope_note'])):?><p>Agreed included work and deliverables: <?= e($qs['scope_note']) ?></p><?php endif ?>
+    </li><?php endforeach ?></ul><?php endif ?>
+    <?php if(!empty($q['revision_comparison'])):$comparison=$q['revision_comparison'];?><section class="alert alert-info" aria-label="Quotation revision comparison"><h4>Revision comparison</h4>
+      <p>Original approved quotation <?= e($comparison['original_reference']) ?>: <strong>₱<?= number_format((float)$comparison['original_total_amount'],2) ?></strong></p>
+      <p>Proposed scope changes and reason: <?= e((string)($q['revision_note']??'')) ?></p>
+      <p>Labor adjustment: ₱<?= e($comparison['labor_delta']) ?> · Materials adjustment: ₱<?= e($comparison['materials_delta']) ?></p>
+      <?php if(!empty($comparison['item_adjustments'])):?><h5>Additional, removed, or changed charges</h5><ul><?php foreach($comparison['item_adjustments'] as $adjustment):?><li><?= e(ucfirst($adjustment['item_type']).' — '.$adjustment['description']) ?>: ₱<?= number_format((float)$adjustment['original_amount'],2) ?> → ₱<?= number_format((float)$adjustment['revised_amount'],2) ?> (<?= e($adjustment['delta']) ?>)</li><?php endforeach ?></ul><?php endif ?>
+      <p>Net adjustment: <strong>₱<?= e($comparison['net_adjustment']) ?></strong> · Revised total: <strong>₱<?= number_format((float)$comparison['revised_total'],2) ?></strong></p>
+      <p>The existing agreement remains effective unless you accept this revision.</p></section><?php endif ?>
+    <h4>Itemized quotation</h4><ul class="quotation-price-lines"><?php foreach($q['items'] as $line):
+      $isLabor=$line['item_type']==='labor';$lineMethod=$line['pricing_method']??null;
+      $priceDescription=$isLabor?($lineMethod==='fixed'?'Fixed labor amount':($lineMethod==='unit_based'?'Labor rate: ₱'.number_format((float)$line['unit_amount'],2).' per '.$line['unit_label']:'Legacy labor line')):'Material: '.$displayQuoteQuantity($line['quantity'],$line['unit_label']?:'unit').' × ₱'.number_format((float)$line['unit_amount'],2).' ('.($line['supplied_by']==='customer'?'Customer supplied — no charge':'Worker supplied').')';
+    ?><li><span><strong><?= e($line['description']) ?></strong> · <?= e($priceDescription) ?></span><strong>₱<?= number_format((float)$line['line_amount'], 2) ?></strong></li><?php endforeach ?></ul>
+    <dl class="quotation-history-facts"><div><dt>Labor subtotal</dt><dd>₱<?= number_format((float)$q['labor_subtotal'],2) ?></dd></div><div><dt>Materials subtotal</dt><dd>₱<?= number_format((float)$q['materials_subtotal'],2) ?></dd></div><div><dt>Total quotation</dt><dd><strong>₱<?= number_format((float)$q['total_amount'],2) ?></strong></dd></div></dl>
+    <p class="text-muted"><?= $q['effective_status'] === 'accepted' ? 'This quotation is the accepted agreement.' : 'This quotation is a proposal.' ?> Additional work, materials, and charges require explicit approval.</p>
+    <?php if($canRespond): ?>
+      <?php if($role === 'customer'): ?><form method="post" class="quotation-decision"><input type="hidden" name="csrf_token" value="<?= e(csrf()) ?>"><input type="hidden" name="action" value="accept"><input type="hidden" name="quotation_id" value="<?= (int)$q['id'] ?>"><button class="btn btn-primary"><?= $offeredOnSite ? 'Approve on-site variation and updated price' : ($isRev ? 'Accept revised quotation and update reservation' : 'Accept quotation and reserve appointment') ?></button></form><?php endif ?>
+      <details class="quotation-alternative-action"><summary><?= $role === 'customer' ? 'Request a corrected offer' : 'Withdraw this offer' ?></summary><form method="post"><input type="hidden" name="csrf_token" value="<?= e(csrf()) ?>"><input type="hidden" name="action" value="<?= $role === 'customer' ? 'reject' : 'withdraw' ?>"><input type="hidden" name="quotation_id" value="<?= (int)$q['id'] ?>"><label><?= $role === 'customer' ? 'Reason for rejection / requested correction' : 'Withdrawal reason' ?><textarea class="form-control" name="reason" required></textarea></label><button class="btn btn-secondary"><?= $role === 'customer' ? 'Reject and request corrected offer' : 'Withdraw offer' ?></button></form></details>
+    <?php endif ?>
+  </div>
+</details>
+<?php endforeach ?>
+<?php if($requestsEnabled&&$role==='customer'&&$dStatus==='quotation_pending'&&empty($detail['accepted_quotation_id'])&&empty($detail['reservation_confirmed_at'])): ?>
+<details class="card quotation-secondary-action">
+  <summary>Withdraw pending request</summary>
+  <form method="post" onsubmit="return confirm('Cancel this pending quotation request? Any active offer will be withdrawn.');">
+    <input type="hidden" name="csrf_token" value="<?= e(csrf()) ?>"><input type="hidden" name="action" value="cancel_pending">
+    <label for="pending-cancel-reason">Reason (optional)</label>
+    <textarea class="form-control" id="pending-cancel-reason" name="reason" maxlength="1000" rows="2"></textarea>
+    <button type="submit" class="btn btn-outline-danger" style="margin-top:.75rem;">Cancel quotation request</button>
+  </form>
+</details>
+<?php endif ?>
+<?php if($requestsEnabled&&in_array($role,['customer','worker'],true)): ?>
+<details class="card quotation-secondary-action" <?= $bookingComplaints ? 'open' : '' ?>>
+  <summary>Booking concerns and complaints<?= $bookingComplaints ? ' · '.count($bookingComplaints).' '.(count($bookingComplaints)===1?'case':'cases') : '' ?></summary>
+  <div>
+    <p>General service or conduct concerns are reviewed by an administrator. Filing a complaint does not change the booking, completion, payment, or settlement state. No-show, safety, completion, and cash matters use their dedicated workflows.</p>
+    <?php if(!$ownGeneralComplaint): ?>
+      <button type="button" class="btn btn-outline-danger" onclick="fileComplaint(<?= (int)$detail['id'] ?>,'specific-service booking',true)">File a general complaint</button>
+    <?php else: ?>
+      <p role="status">You have already filed a general complaint for this booking.</p>
+    <?php endif ?>
+    <?php if($bookingComplaints): ?>
+      <h3>Case history</h3>
+      <ul>
+        <?php foreach($bookingComplaints as $complaint): ?>
+          <li>Complaint #<?= (int)$complaint['id'] ?> — <?= e($complaint['subject']) ?> (<?= e(ucwords(str_replace('_',' ',$complaint['status']))) ?>; filed by <?= e(ucfirst($complaint['complainant_role'])) ?> on <?= e(date('M j, Y',strtotime($complaint['created_at']))) ?>)</li>
+        <?php endforeach ?>
+      </ul>
+    <?php else: ?>
+      <p>No general complaints have been filed for this booking.</p>
+    <?php endif ?>
+  </div>
+</details>
+<?php endif ?>
+<?php else:
+$scopeSql=BookingPricing::serviceScopeSql('b','c');
+$totalSql=BookingPricing::displayTotalSql('b');
+$where=$role==='admin'?"b.booking_model='specific_quote'":"b.booking_model='specific_quote' AND b.".$role.'_id=?';
+$q=$pdo->prepare("SELECT b.id,b.status,b.scheduled_at,{$scopeSql} AS summary,c.icon AS category_icon,{$totalSql} AS display_total,cu.name AS customer_name,wu.name AS worker_name FROM bookings b LEFT JOIN categories c ON b.category_id=c.id JOIN users cu ON cu.id=b.customer_id JOIN users wu ON wu.id=b.worker_id WHERE {$where} ORDER BY b.id DESC");
+$q->execute($role==='admin'?[]:[$actor['id']]);$requests=$q->fetchAll();
+if(!$requests):?><div class="card" style="padding:1.5rem;text-align:center;"><p style="margin:0 0 1rem;color:var(--text-muted);">No specific-service requests yet.</p><?php if($role==='customer'&&$requestsEnabled):?><a class="btn btn-primary" href="<?= e(BASE_URL) ?>/customer/discover.php">Explore specific services</a><?php endif ?></div><?php else: ?>
+<div class="quotation-filter-bar">
+  <div style="display:flex;flex-wrap:wrap;gap:.35rem;" role="group" aria-label="Filter quotation requests">
+    <button type="button" class="btn btn-sm btn-primary qr-filter-btn" data-filter="all">All (<?= count($requests) ?>)</button>
+    <button type="button" class="btn btn-sm btn-ghost qr-filter-btn" data-filter="quotation_pending" style="border:1px solid var(--border);">Pending Quote</button>
+    <button type="button" class="btn btn-sm btn-ghost qr-filter-btn" data-filter="active" style="border:1px solid var(--border);">Accepted / Active</button>
+    <button type="button" class="btn btn-sm btn-ghost qr-filter-btn" data-filter="completed" style="border:1px solid var(--border);">Completed</button>
+  </div>
+  <input type="search" id="qrSearchInput" class="form-control" style="max-width:250px;" placeholder="Search request # or service..." autocomplete="off">
+</div>
+<?php endif;
+foreach($requests as $r):
+$rBucket = $r['status']==='quotation_pending' ? 'quotation_pending' : (in_array($r['status'], ['accepted','arrived','in_progress'], true) ? 'active' : ($r['status']==='completed' ? 'completed' : 'closed'));
+$appointmentTimeLabel = match ($r['status']) {
+    'quotation_pending' => 'Requested time (not reserved)',
+    'accepted', 'arrived', 'in_progress', 'completed' => 'Confirmed appointment',
+    default => 'Appointment time',
+};
+?>
+<?php if($role==='worker'): ?>
+<article class="card worker-request-card" data-qr-bucket="<?= e($rBucket) ?>" data-qr-text="<?= e(strtolower('#'.$r['id'].' '.($r['summary']??'').' '.$r['customer_name'].' '.$r['worker_name'])) ?>">
+  <div class="worker-request-icon" aria-hidden="true"><?= e($r['category_icon'] ?: '🛠') ?></div>
+  <div class="worker-request-main"><div class="worker-request-heading"><a href="?id=<?= (int)$r['id'] ?>">Request #<?= (int)$r['id'] ?> · <?= e($r['summary']??'') ?></a><span class="badge <?= $rBucket==='quotation_pending'?'badge-warning':($rBucket==='active'?'badge-success':'badge-neutral') ?>"><?= e(ucwords(str_replace('_',' ',$r['status']))) ?></span></div><p>From <strong><?= e($r['customer_name']) ?></strong> <span aria-hidden="true">·</span> <?= e($appointmentTimeLabel) ?>: <?= e(date('M j, Y · g:i A', strtotime($r['scheduled_at']))) ?></p><?php if((float)($r['display_total']??0)>0):?><small>Fixed quotation: ₱<?= number_format((float)$r['display_total'],2) ?></small><?php endif ?></div>
+  <div class="worker-request-actions"><a class="btn <?= $rBucket==='quotation_pending'?'btn-primary':'btn-outline' ?> btn-sm" href="?id=<?= (int)$r['id'] ?><?= $rBucket==='quotation_pending'?'#prepare-quotation':'' ?>"><?= $rBucket==='quotation_pending'?'Send quote':'Open request' ?></a><a class="btn btn-ghost btn-sm" href="<?= e(BASE_URL) ?>/chat.php?booking_id=<?= (int)$r['id'] ?>">Message</a><?php if($rBucket==='quotation_pending'):?><a class="btn btn-ghost btn-sm" href="?id=<?= (int)$r['id'] ?>#decline-request">Decline</a><?php endif ?></div>
+</article>
+<?php else: ?>
+<article class="card" data-qr-bucket="<?= e($rBucket) ?>" data-qr-text="<?= e(strtolower('#'.$r['id'].' '.($r['summary']??'').' '.$r['customer_name'].' '.$r['worker_name'])) ?>" style="padding:1rem;margin-bottom:.75rem"><div style="display:flex;justify-content:space-between;align-items:center;gap:.75rem;flex-wrap:wrap;"><div><a href="?id=<?= (int)$r['id'] ?>" style="font-weight:700;">Request #<?= (int)$r['id'] ?> — <?= e($r['summary']??'') ?></a><p style="margin:.25rem 0 0;font-size:.875rem;color:var(--text-secondary);"><?= e($r['customer_name']) ?> → <?= e($r['worker_name']) ?> · <?= $role==='customer'?e($appointmentTimeLabel).': ':'' ?><?= e($r['scheduled_at']) ?></p></div><div style="display:flex;align-items:center;gap:.75rem;"><span data-status="<?= e($r['status']) ?>"><?= e(ucwords(str_replace('_',' ',$r['status']))) ?></span><?php if((float)($r['display_total']??0)>0):?><strong>PHP <?= number_format((float)$r['display_total'],2) ?></strong><?php endif ?><a class="btn btn-secondary btn-sm" href="?id=<?= (int)$r['id'] ?>">Open</a></div></div></article>
+<?php endif; endforeach; ?>
+<script>
+(() => {
+  const btns = document.querySelectorAll('.qr-filter-btn');
+  const search = document.getElementById('qrSearchInput');
+  let active = 'all';
+  function applyQrFilter() {
+    const q = (search?.value || '').trim().toLowerCase();
+    document.querySelectorAll('article[data-qr-bucket]').forEach(el => {
+      const ok = (active === 'all' || el.dataset.qrBucket === active) && (!q || (el.dataset.qrText || '').includes(q));
+      el.hidden = !ok;
+    });
+  }
+  btns.forEach(b => b.addEventListener('click', () => {
+    active = b.dataset.filter || 'all';
+    btns.forEach(x => {
+      const on = x === b;
+      x.classList.toggle('btn-primary', on);
+      x.classList.toggle('btn-ghost', !on);
+      x.style.border = on ? 'none' : '1px solid var(--border)';
+    });
+    applyQrFilter();
+  }));
+  search?.addEventListener('input', applyQrFilter);
+})();
+</script>
+<?php endif; ?>
+<script>
+(() => {
+  document.querySelectorAll('[data-hybrid-line], [data-revision-service-row]').forEach(row => {
+    const amount=row.querySelector('[name$="[amount]"]');
+    const quantity=row.querySelector('[name^="quantities["], [data-revision-quantity]');
+    const method=row.querySelector('[data-pricing-method]');
+    const message=row.querySelector('[data-price-error]');
+    const check=()=>{
+      if(!amount || amount.disabled)return true;
+      const min=Number(row.dataset.min),max=Number(row.dataset.max),qty=Number(quantity?.value),value=Number(amount.value);
+      const fixed=row.dataset.job==='1'||!method||method.value==='fixed';
+      const rate=fixed?value/qty:value;
+      let error='';
+      if(amount.value!=='' && quantity?.value!=='' && Number.isFinite(rate)){
+        if(!Number.isFinite(min)||!Number.isFinite(max)||min<=0||max<min)error='Validated Service Price Range is unavailable.';
+        else if(qty<=0||rate<min-0.000001||rate>max+0.000001)error='Labor must be ₱'+min.toFixed(2)+'–₱'+max.toFixed(2)+' per '+row.dataset.unit+(fixed?' (Pakyawan equivalent for the confirmed quantity).':'.');
+      }
+      amount.setCustomValidity(error);
+      if(message)message.textContent=error;
+      const reasonWrap=row.querySelector('[data-quantity-reason-wrap]'),reason=reasonWrap?.querySelector('textarea');
+      const needsReason=!!row.dataset.ceiling && qty>Number(row.dataset.ceiling)+0.000001 && !amount.disabled;
+      if(reasonWrap)reasonWrap.hidden=!needsReason;
+      if(reason){reason.required=needsReason;reason.disabled=amount.disabled;reason.setCustomValidity(needsReason&&reason.value.trim().split(/\s+/).filter(Boolean).length<5?'Explain the quantity correction in at least five words.':'');}
+      return !error;
+    };
+    for(const input of [amount,quantity,method,row.querySelector('.rev-service'),row.querySelector('[data-quantity-reason-wrap] textarea')])input?.addEventListener('input',check);
+    row.closest('form')?.addEventListener('submit',event=>{if(!check()){event.preventDefault();amount.reportValidity();}});
+    check();
+  });
+})();
+</script>
+<?php include __DIR__.'/includes/footer.php'; ?>

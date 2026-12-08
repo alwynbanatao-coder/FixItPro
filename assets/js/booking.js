@@ -42,7 +42,6 @@ let selectedServiceId = null;
 let customerLat = null;
 let customerLng = null;
 let hasCustomCustomerPin = false;
-let currentViewMode = 'split';
 
 let workersData = [];
 let workerMarkers = [];
@@ -50,7 +49,10 @@ let map = null;
 let customerMarker = null;
 let isSubmitting = false;
 
-let reverseGeocodeTimer = null;
+function invalidateAddressLookup() {
+    const status = document.getElementById('bookingGeocodeStatus');
+    if (status) status.textContent = 'Select the exact map pin, then confirm the destination yourself.';
+}
 let calViewDate = new Date();
 let selectedDateStr = '';
 let selectedSlotDatetime = '';
@@ -65,7 +67,6 @@ const GS = {
     get customerLat() { return { value: customerLat }; },
     get customerLng() { return { value: customerLng }; },
     get hasCustomCustomerPin() { return { value: hasCustomCustomerPin }; },
-    get viewMode() { return { value: currentViewMode }; },
 };
 
 // ── Helper Resolvers ─────────────────────────────────────────────
@@ -156,37 +157,33 @@ function renderDssBreakdown(worker) {
     return `<section class="dss-rank-popover" id="dssPopover_${Number(worker.id)}" hidden style="display:none" role="region" tabindex="-1" aria-labelledby="dssTitle_${Number(worker.id)}">
       <div class="dss-detail-heading"><strong id="dssTitle_${Number(worker.id)}">Ranking score: ${number(sb.match_pct, 0)} / 100</strong>
       <button type="button" class="btn btn-ghost btn-sm" aria-label="Close ranking explanation" onclick="closeAllRankPopovers(event, true)">×</button></div>
-      ${rows.map(([label,key,text])=>`<div class="dss-factor"><div class="dss-factor-values"><strong>${label}</strong><span>+${number(points[key])} points (${number(weights[key],0)}%)</span></div><p>${explanation(text)}</p></div>`).join('')}
+      ${rows.map(([label, key, text]) => `<div class="dss-factor"><div class="dss-factor-values"><strong>${label}</strong><span>+${number(points[key])} points (${number(weights[key], 0)}%)</span></div><p>${explanation(text)}</p></div>`).join('')}
       <p class="dss-score-note">${explanation(sb.score_explanation)}</p>
     </section>`;
 }
 
-// ── View Mode Toggles ────────────────────────────────────────────
-function switchViewMode(mode) {
-    currentViewMode = mode;
-    const grid = document.getElementById('step1Grid');
-    const btnSplit = document.getElementById('btnViewSplit');
-    const btnList = document.getElementById('btnViewList');
-    const btnMap = document.getElementById('btnViewMap');
-
-    if (btnSplit) btnSplit.classList.toggle('active', mode === 'split');
-    if (btnList) btnList.classList.toggle('active', mode === 'list');
-    if (btnMap) btnMap.classList.toggle('active', mode === 'map');
-    if (btnSplit) btnSplit.setAttribute('aria-pressed', mode === 'split' ? 'true' : 'false');
-    if (btnList) btnList.setAttribute('aria-pressed', mode === 'list' ? 'true' : 'false');
-    if (btnMap) btnMap.setAttribute('aria-pressed', mode === 'map' ? 'true' : 'false');
-
-    if (grid) {
-        grid.className = 'step1-grid view-' + (mode === 'split' ? 'split' : (mode === 'list' ? 'list-only' : 'map-only'));
-    }
-
-    if (map) {
-        setTimeout(() => map.invalidateSize(), 200);
+// Load the map independently so worker discovery still works if map assets fail.
+async function initializeBookingMap() {
+    const mapCard = document.getElementById('bookingMap')?.closest('.map-card-wrapper');
+    if (!mapCard) return;
+    const notice = document.getElementById('bookingMapNotice');
+    if (notice) notice.textContent = 'Loading map…';
+    try {
+        const land = await loadBookingMapAssets();
+        initBookingMap(land);
+        if (notice) notice.textContent = '';
+        // If results arrived before the map, refresh them to populate its pins.
+        // An in-flight search will already render its pins when it completes.
+        if (discoveryState === 'ready' && workersData.length) fetchWorkersViaDSS();
+    } catch {
+        mapCard.hidden = true;
+        if (notice) notice.textContent = 'Map unavailable. You can still choose a worker and enter your address in Step 2.';
     }
 }
 
 // ── Stepper Navigation ───────────────────────────────────────────
 function goToStep(step) {
+    if (isSubmitting) return;
     currentStep = step;
 
     // Update Indicators & Panes (3-Step Guided Workflow)
@@ -219,12 +216,29 @@ function goToStep(step) {
     if (conn2) conn2.classList.toggle('completed', step > 2);
 
     if (step === 1 && map) {
-        setTimeout(() => map.invalidateSize(), 150);
+        requestAnimationFrame(() => {
+            map.invalidateSize();
+        });
+        setTimeout(() => {
+            if (map) map.invalidateSize();
+        }, 150);
     } else if (step === 2) {
         updateLiveSummary();
     } else if (step === 3) {
         populateStep3Review();
         updateCostBreakdown();
+    }
+
+    if (window.innerWidth <= 768) {
+        const activePane = document.getElementById('step' + step + 'Pane');
+        if (activePane) {
+            const stepper = document.querySelector('.booking-stepper');
+            const targetTop = stepper ? stepper.offsetTop - 12 : activePane.offsetTop - 60;
+            window.scrollTo({
+                top: Math.max(0, targetTop),
+                behavior: prefersReducedMotion() ? 'auto' : 'smooth'
+            });
+        }
     }
 }
 
@@ -277,6 +291,7 @@ function updateSelectedServiceSummary() {
     }
     if (alertBox) alertBox.style.display = service ? 'none' : 'block';
     if (filterHint) filterHint.style.display = service ? 'none' : 'inline-block';
+
     return service;
 }
 
@@ -305,18 +320,18 @@ function clearSlotSelection() {
 function selectWorker(workerObj) {
     const service = updateSelectedServiceSummary();
     if (!service) {
-        bookingToast.warning('Select a Service', 'Please choose a service from the filter above before selecting a worker.');
-        const catFilter = document.getElementById('filterCategory');
-        if (catFilter) catFilter.focus();
+        bookingFieldError('filterCategory', 'Choose the service you need before choosing a worker.');
         return;
     }
     const offeredServiceIds = (workerObj.all_skills || []).map(skill => Number(skill.id));
     if (offeredServiceIds.length > 0 && !offeredServiceIds.includes(Number(service.id))) {
-        bookingToast.warning('Service Unavailable', `This worker does not offer ${service.name}. Please choose another worker or service.`);
+        bookingFieldError('filterCategory', `This worker does not offer ${service.name}. Choose another service or pick another worker below.`);
         return;
     }
 
     if (Number(selectedWorker?.id) !== Number(workerObj.id)) clearSlotSelection();
+    const selectedSkill = (workerObj.all_skills || []).find(skill => Number(skill.id) === Number(service.id));
+    if (selectedSkill) workerObj.hourly_rate = Number(selectedSkill.hourly_rate);
     selectedWorker = workerObj;
     const postWorker = document.getElementById('postWorkerId');
     if (postWorker) postWorker.value = workerObj.id;
@@ -327,7 +342,7 @@ function selectWorker(workerObj) {
     });
     updateStep2WorkerUI(workerObj);
     updateScheduledAtHiddenInput();
-    goToStep(2);
+    validateStep1AndProceed();
 }
 
 function syncBookingSelectionUrl(workerId = null) {
@@ -350,7 +365,7 @@ function updateStep2WorkerUI(worker) {
             avatarEl.style.background = 'transparent';
         } else {
             avatarEl.textContent = worker.name.charAt(0).toUpperCase();
-            avatarEl.style.background = 'linear-gradient(135deg,var(--color-primary),var(--color-secondary))';
+            avatarEl.style.background = 'var(--color-primary)';
         }
     }
     const nameEl = document.getElementById('step2WorkerName');
@@ -367,7 +382,7 @@ function updateStep2WorkerUI(worker) {
         const ratingHtml = rating.hasReviews
             ? `<svg width="12" height="12" fill="#F59E0B" viewBox="0 0 24 24" style="vertical-align:middle;display:inline-block;"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg> ${rating.label} (${rating.reviewCount} ${rating.reviewCount === 1 ? 'review' : 'reviews'})`
             : rating.label;
-        metaEl.innerHTML = `₱${Number(worker.hourly_rate || 0).toFixed(0)}/hr · ${ratingHtml}`;
+        metaEl.innerHTML = `₱${Number(worker.hourly_rate || 0).toFixed(2)}/hr · ${ratingHtml}`;
     }
 
     const termsRate = document.getElementById('termsHourlyRate');
@@ -379,15 +394,61 @@ function updateStep2WorkerUI(worker) {
 }
 
 // ── Validation for Step 1 -> 2 ───────────────────────────────────
-function validateStep1AndProceed(showAlert = true) {
-    const worker = getSelectedWorker();
-    if (!worker) {
-        if (showAlert) {
-            bookingToast.warning('Worker Required', 'Please select an eligible worker first.');
-        }
-        return false;
+function bookingFieldError(id, message) {
+    const field = document.getElementById(id);
+    if (!field) return false;
+    const step = Number(field.closest('.booking-step-pane')?.id.match(/\d/)?.[0]);
+    if (step && step !== currentStep) goToStep(step);
+    const errorId = id + 'Error';
+    let error = document.getElementById(errorId);
+    if (!error) {
+        error = document.createElement('p');
+        error.id = errorId;
+        error.className = 'form-error booking-field-error';
+        error.setAttribute('role', 'alert');
+        (field.closest('label') || field).after(error);
+        const existingDescription = field.getAttribute('aria-describedby');
+        field.setAttribute('aria-describedby', [existingDescription, errorId].filter(Boolean).join(' '));
     }
-    updateStep2WorkerUI(worker);
+    error.textContent = message;
+    field.setAttribute('aria-invalid', 'true');
+    if (!field.matches('input,select,textarea,button,a,[tabindex]')) field.tabIndex = -1;
+    field.focus();
+    return false;
+}
+
+function clearBookingFieldError(field) {
+    if (!field) return;
+    const error = document.getElementById(field.id + 'Error');
+    if (!error) return;
+    error.textContent = '';
+    field.removeAttribute('aria-invalid');
+}
+
+function validateBookingSelection(showAlert = true) {
+    const invalid = (id, message) => showAlert ? bookingFieldError(id, message) : false;
+    if (!getSelectedService()) return invalid('filterCategory', 'Choose the service you need.');
+    const date = document.getElementById('filterBookingDate');
+    if (!date?.value || !date.validity.valid) return invalid('filterBookingDate', 'Choose a date within the range shown.');
+    const dt = getSelectedScheduleDatetime();
+    if (!dt) return invalid('filterBookingSlot', 'Choose a start time to check which workers can take the appointment.');
+    if (new Date(dt.replace(' ', 'T') + '+08:00').getTime() <= Date.now()) {
+        return invalid('filterBookingSlot', 'This start time has passed in Bacolod City. Choose a later time.');
+    }
+    const worker = getSelectedWorker();
+    if (!worker) return invalid('bookingStepHeading1', 'Choose a worker from the results below.');
+    if (discoveryState === 'ready' && !workersData.some(w => Number(w.id) === Number(worker.id))) {
+        return invalid('filterBookingSlot', 'This worker doesn’t match the date, time or duration selected. Try another time or choose a worker from the results.');
+    }
+    if (discoveryState === 'loading') return invalid('filterBookingSlot', 'Availability is being checked. Try continuing when the results are ready.');
+    if (discoveryState === 'failed') return invalid('filterBookingSlot', 'Availability could not be checked. Use Retry search below before continuing.');
+    return true;
+}
+
+function validateStep1AndProceed(showAlert = true) {
+    if (!validateBookingSelection(showAlert)) return false;
+    updateStep2WorkerUI(getSelectedWorker());
+    updateScheduledAtHiddenInput();
     goToStep(2);
     return true;
 }
@@ -396,7 +457,7 @@ function validateStep1AndProceed(showAlert = true) {
 function handleJobPhotoSelected(input) {
     const file = input.files && input.files[0];
     const previewContainer = document.getElementById('jobPhotoPreviewContainer');
-    const emptyPrompt = document.getElementById('jobPhotoEmptyPrompt');
+    const photoButton = document.getElementById('jobPhotoDropzone');
     const previewImg = document.getElementById('jobPhotoPreviewImg');
     const fileNameEl = document.getElementById('jobPhotoFileName');
     const fileSizeEl = document.getElementById('jobPhotoFileSize');
@@ -405,7 +466,7 @@ function handleJobPhotoSelected(input) {
 
     // Validate size (max 5MB)
     if (file.size > 5 * 1024 * 1024) {
-        bookingToast.warning('File Too Large', 'The selected photo exceeds the 5MB file size limit. Please choose a smaller photo.');
+        bookingFieldError('jobPhotoDropzone', 'Choose a photo no larger than 5 MB.');
         input.value = '';
         return;
     }
@@ -413,7 +474,7 @@ function handleJobPhotoSelected(input) {
     // Validate type
     const validTypes = ['image/jpeg', 'image/png', 'image/webp'];
     if (!validTypes.includes(file.type)) {
-        bookingToast.warning('Invalid Format', 'Invalid image format. Only JPG, PNG, and WebP photos are supported.');
+        bookingFieldError('jobPhotoDropzone', 'Choose a JPG, PNG or WebP photo.');
         input.value = '';
         return;
     }
@@ -424,7 +485,7 @@ function handleJobPhotoSelected(input) {
         if (previewImg) previewImg.src = jobPhotoDataUrl;
         if (fileNameEl) fileNameEl.textContent = file.name;
         if (fileSizeEl) fileSizeEl.textContent = (file.size / (1024 * 1024)).toFixed(2) + ' MB';
-        if (emptyPrompt) emptyPrompt.style.display = 'none';
+        clearBookingFieldError(photoButton);
         if (previewContainer) previewContainer.style.display = 'flex';
     };
     reader.readAsDataURL(file);
@@ -434,14 +495,14 @@ function clearJobPhoto(e) {
     if (e) e.stopPropagation();
     const input = document.getElementById('inputJobPhoto');
     const previewContainer = document.getElementById('jobPhotoPreviewContainer');
-    const emptyPrompt = document.getElementById('jobPhotoEmptyPrompt');
+    const photoButton = document.getElementById('jobPhotoDropzone');
     const previewImg = document.getElementById('jobPhotoPreviewImg');
 
     if (input) input.value = '';
     jobPhotoDataUrl = null;
-    if (previewImg) previewImg.src = '';
+    if (previewImg) previewImg.src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'/%3E";
     if (previewContainer) previewContainer.style.display = 'none';
-    if (emptyPrompt) emptyPrompt.style.display = 'block';
+    photoButton?.focus();
 }
 
 // ── Live Summary & Hidden Field Sync ────────────────────────────
@@ -452,7 +513,7 @@ function updateLiveSummary() {
     // Worker Name
     const sumWorker = document.getElementById('sumWorkerName');
     if (sumWorker) {
-        sumWorker.innerHTML = `${worker.name} ${worker.is_verified ? '<span style="color:#10B981;font-size:0.75rem;display:inline-flex;align-items:center;"><svg width="12" height="12" fill="currentColor" viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z"/></svg></span>' : ''}`;
+        sumWorker.innerHTML = `${worker.name} ${worker.is_verified ? '<span style="color:var(--color-success);font-size:0.75rem;display:inline-flex;align-items:center;"><svg width="12" height="12" fill="currentColor" viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z"/></svg></span>' : ''}`;
     }
 
     // Category
@@ -496,74 +557,133 @@ function updateLiveSummary() {
     if (postLng) postLng.value = hasCustomCustomerPin && customerLng ? customerLng : '';
 }
 
+// ── Job Description Word Counter & Validation ───────────────────
+const BOOKING_MIN_DESCRIPTION_WORDS = 5;
+
+function countDescriptionWords(text) {
+    if (!text || !text.trim()) return 0;
+    const matches = text.match(/[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/gu);
+    return matches ? matches.length : 0;
+}
+
+function updateJobDescriptionWordCount() {
+    const input = document.getElementById('inputJobDescription');
+    const badge = document.getElementById('jobDescWordBadge');
+    const progressBar = document.getElementById('jobDescProgressBar');
+    const remainingText = document.getElementById('jobDescRemainingWords');
+    const statusIndicator = document.getElementById('jobDescStatusIndicator');
+    if (!input || !badge) return;
+
+    const count = countDescriptionWords(input.value);
+    badge.textContent = `${count}/${BOOKING_MIN_DESCRIPTION_WORDS} words`;
+
+    const pct = Math.min(100, Math.round((count / BOOKING_MIN_DESCRIPTION_WORDS) * 100));
+    if (progressBar) {
+        progressBar.style.width = `${pct}%`;
+        if (count >= BOOKING_MIN_DESCRIPTION_WORDS) {
+            progressBar.classList.add('is-valid');
+        } else {
+            progressBar.classList.remove('is-valid');
+        }
+    }
+
+    if (count >= BOOKING_MIN_DESCRIPTION_WORDS) {
+        badge.classList.add('is-valid');
+        if (remainingText) remainingText.style.display = 'none';
+        if (statusIndicator) statusIndicator.style.display = 'inline-flex';
+    } else {
+        const needed = BOOKING_MIN_DESCRIPTION_WORDS - count;
+        badge.classList.remove('is-valid');
+        if (remainingText) {
+            remainingText.style.display = 'inline';
+            remainingText.textContent = `${needed} more word${needed === 1 ? '' : 's'} required`;
+        }
+        if (statusIndicator) statusIndicator.style.display = 'none';
+    }
+}
+
+function initJobDescriptionWordCounter() {
+    const input = document.getElementById('inputJobDescription');
+    if (!input) return;
+    ['input', 'keyup', 'paste', 'change'].forEach(evt => {
+        input.addEventListener(evt, updateJobDescriptionWordCount);
+    });
+    updateJobDescriptionWordCount();
+}
+
 // ── Validation for Final Submission ──────────────────────────────
+function haversineDistanceKm(lat1, lon1, lat2, lon2) {
+    const R = 6371;
+    const dLat = (lat2 - lat1) * Math.PI / 180;
+    const dLon = (lon2 - lon1) * Math.PI / 180;
+    const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+        Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    return R * c;
+}
+
 function validateStep2(showAlert = true) {
-    const alertBox = document.getElementById('step2ValidationAlert');
-    if (alertBox) alertBox.style.display = 'none';
-
-    const worker = getSelectedWorker();
-    if (!worker) {
-        if (showAlert) {
-            bookingToast.warning('Worker Required', 'Please select a worker first.');
-            goToStep(1);
-        }
-        return false;
-    }
-
-    const service = getSelectedService();
-    if (!service) {
-        if (showAlert) {
-            bookingToast.warning('Service Required', 'Please choose a service for your booking.');
-            goToStep(1);
-        }
-        return false;
-    }
-
+    if (!validateBookingSelection(showAlert)) return false;
+    const invalid = (id, message) => showAlert ? bookingFieldError(id, message) : false;
     const desc = (document.getElementById('inputJobDescription')?.value || '').trim();
-    const scheduled = (document.getElementById('inputScheduledAt')?.value || '').trim();
+    const wordCount = countDescriptionWords(desc);
+    if (wordCount < BOOKING_MIN_DESCRIPTION_WORDS) {
+        const needed = BOOKING_MIN_DESCRIPTION_WORDS - wordCount;
+        const msg = wordCount === 0
+            ? `Please provide a detailed job description of at least ${BOOKING_MIN_DESCRIPTION_WORDS} words.`
+            : `Please add at least ${needed} more word${needed === 1 ? '' : 's'} to your job description (minimum ${BOOKING_MIN_DESCRIPTION_WORDS} words).`;
+        return invalid('inputJobDescription', msg);
+    }
     const street = (document.getElementById('inputStreet')?.value || '').trim();
-    const brgy = (document.getElementById('inputBarangay')?.value || '').trim();
+    if (!street || street.length < 8) {
+        return invalid('inputStreet', 'Enter a more specific street address (at least 8 characters, e.g., house number and street or subdivision).');
+    }
+    const streetWords = street.split(/\s+/).filter(Boolean);
+    if (streetWords.length < 2) {
+        return invalid('inputStreet', 'Enter a complete street address including street name and house/purok number.');
+    }
+    if (/(.)\1{4,}/.test(street)) {
+        return invalid('inputStreet', 'Enter a valid street address.');
+    }
+    const placeholders = ['test', 'asdf', 'none', 'n/a', 'na', 'fake', 'unknown', 'sample', 'xxx', 'qwerty', 'nowhere'];
+    const cleanStreet = street.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (placeholders.includes(cleanStreet)) {
+        return invalid('inputStreet', 'Enter a valid street address instead of a placeholder.');
+    }
 
-    if (desc.length < 5) {
-        if (showAlert) {
-            bookingToast.warning('Job Description Required', 'Please provide a detailed job description (at least 5 characters) so the worker can prepare appropriate tools.');
-            document.getElementById('inputJobDescription')?.focus();
+    const barangay = document.getElementById('inputBarangay')?.value;
+    if (!barangay) return invalid('inputBarangay', 'Choose the barangay where the work will take place.');
+
+    const rawLat = document.getElementById('postLat')?.value?.trim();
+    const rawLng = document.getElementById('postLng')?.value?.trim();
+    const lat = Number(rawLat);
+    const lng = Number(rawLng);
+    if (!rawLat || !rawLng || !Number.isFinite(lat) || !Number.isFinite(lng)
+        || !isWithinBacolodPolygon(lat, lng)) {
+        return invalid('destination', 'A confirmed map pin within Bacolod City is required for your booking address.');
+    }
+    clearBookingFieldError(document.getElementById('destination'));
+    if (document.getElementById('destination')?.disabled) {
+        return invalid('destination', 'The precise address result is too far from the pin. Correct the address or move the pin.');
+    }
+
+    if (window.BOOKING_CONFIG?.barangayCoords?.[barangay]) {
+        const [cLat, cLng] = window.BOOKING_CONFIG.barangayCoords[barangay];
+        const distKm = haversineDistanceKm(lat, lng, cLat, cLng);
+        const expansive = ['Alangilan', 'Granada', 'Cabug', 'Felisa', 'Handumanan', 'Mansilingan', 'Punta Taytay', 'Vista Alegre', 'Sum-ag', 'Pahanocoy', 'Tangub'];
+        const maxRadius = expansive.includes(barangay) ? 6.5 : 3.5;
+        if (distKm > maxRadius) {
+            const rounded = Math.round(distKm * 10) / 10;
+            return invalid('inputBarangay', `The pinned location is ${rounded} km away from ${barangay}'s center. Please place your pin within ${barangay} or select the matching barangay.`);
         }
-        return false;
     }
 
-    // ── Primary Booking Validation Toast Replacement ──────────────
-    if (!scheduled) {
-        updateScheduledAtHiddenInput();
-    }
-    const currentScheduled = (document.getElementById('inputScheduledAt')?.value || '').trim();
-    if (!currentScheduled) {
-        if (showAlert) {
-            bookingToast.warning('Select Your Appointment', 'Please choose a preferred date and time slot in Step 1.');
-            goToStep(1);
-        }
-        return false;
+    if (!document.getElementById('destination')?.checked) {
+        return invalid('destination', 'Please confirm that the map pin is the exact service destination.');
     }
 
-    const slotInput = document.getElementById('filterBookingSlot')?.value;
-    const schedDate = new Date(currentScheduled.replace(' ', 'T'));
-    if (slotInput !== 'immediate' && (isNaN(schedDate.getTime()) || schedDate.getTime() < (Date.now() - 300000))) {
-        if (showAlert) {
-            bookingToast.warning('Invalid Appointment Time', 'The selected appointment time is in the past. Please choose a future time slot in Step 1.');
-            goToStep(1);
-        }
-        return false;
-    }
-
-    if (!street || !brgy) {
-        if (showAlert) {
-            bookingToast.warning('Address Incomplete', 'Please provide your street address and select a Bacolod City barangay.');
-            if (!street) document.getElementById('inputStreet')?.focus();
-            else document.getElementById('inputBarangay')?.focus();
-        }
-        return false;
-    }
-
+    updateScheduledAtHiddenInput();
     return true;
 }
 
@@ -625,9 +745,10 @@ function populateStep3Review() {
     // Service address
     const street = (document.getElementById('inputStreet')?.value || '').trim();
     const brgy = (document.getElementById('inputBarangay')?.value || '').trim();
+    const house = (document.getElementById('inputHouse')?.value || '').trim();
     const addrEl = document.getElementById('step3ReviewAddress');
     if (addrEl) {
-        addrEl.textContent = [street, brgy, 'Bacolod City'].filter(Boolean).join(', ');
+        addrEl.textContent = [house, street, brgy, 'Bacolod City', 'Negros Occidental', 'Philippines'].filter(Boolean).join(', ');
     }
 
     // Description
@@ -698,55 +819,45 @@ function updateCostBreakdown() {
     if (calcRowTotal) calcRowTotal.textContent = `₱${laborCost.toFixed(2)}`;
 }
 
-function showStep2Error(msg) {
-    const alertBox = document.getElementById('step2ValidationAlert');
-    if (alertBox) {
-        alertBox.textContent = msg;
-        alertBox.style.display = 'block';
-        alertBox.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'center' });
-    }
-    bookingToast.warning('Select Your Appointment', msg);
-}
-
-// ── Booking Form Submission Handler ──────────────────────────────
-function initBookingFormSubmission() {
-    const mainBookingForm = document.getElementById('bookingMainForm');
-    if (!mainBookingForm) return;
-
-    mainBookingForm.addEventListener('submit', function (e) {
-        if (!validateStep2(true)) {
-            e.preventDefault();
-            return false;
-        }
-        if (currentStep !== 3) {
-            e.preventDefault();
-            goToStep(3);
-            return false;
-        }
-        if (isSubmitting) {
-            e.preventDefault();
-            return false;
-        }
-        isSubmitting = true;
-        const btn = document.getElementById('btnConfirmBook');
-        if (btn) {
-            btn.disabled = true;
-            const hourIcon = window.BOOKING_CONFIG?.svgIcons?.hourglass16 || '';
-            btn.innerHTML = `${hourIcon} Submitting Request...`;
-            btn.style.opacity = '0.7';
-        }
+// ── Map & DSS Logic ──────────────────────────────────────────────
+function loadBookingMapAssets() {
+    const baseUrl = window.BOOKING_CONFIG?.baseUrl || '';
+    const stylesheet = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+    const script = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+    const loadAsset = (tag, url) => new Promise((resolve, reject) => {
+        const key = tag === 'link' ? 'href' : 'src';
+        if (document.querySelector(`${tag}[data-booking-map-ready][${key}="${url}"]`)) return resolve();
+        const element = document.createElement(tag);
+        if (tag === 'link') element.rel = 'stylesheet';
+        element[key] = url;
+        const fail = () => { clearTimeout(timer); element.remove(); reject(new Error('Map asset unavailable.')); };
+        const timer = setTimeout(fail, 10000);
+        element.onerror = fail;
+        element.onload = () => { clearTimeout(timer); element.dataset.bookingMapReady = '1'; resolve(); };
+        document.head.append(element);
+    });
+    const overlayRequest = new AbortController();
+    const timeout = setTimeout(() => overlayRequest.abort(), 10000);
+    const overlay = fetch(baseUrl + '/assets/data/bacolod-land.geojson', { signal: overlayRequest.signal })
+        .then(response => {
+            if (!response.ok) throw new Error('Map overlay unavailable.');
+            return response.json();
+        }).finally(() => clearTimeout(timeout));
+    // Let all attempts settle before permitting a retry, so a slow CDN response
+    // cannot install a second copy of Leaflet or its stylesheet.
+    return Promise.allSettled([
+        loadAsset('link', stylesheet),
+        typeof L === 'undefined' ? loadAsset('script', script) : Promise.resolve(),
+        overlay,
+    ]).then(results => {
+        if (results.some(result => result.status === 'rejected')) throw new Error('Map assets unavailable.');
+        return results[2].value;
     });
 }
 
-// ── Map & DSS Logic ──────────────────────────────────────────────
-function initBookingMap() {
+function initBookingMap(land) {
     const mapEl = document.getElementById('bookingMap');
-    if (!mapEl || map) return;
-
-    if (typeof L === 'undefined') {
-        setTimeout(initBookingMap, 100);
-        return;
-    }
+    if (!mapEl || map || typeof L === 'undefined') throw new Error('Map initialization unavailable.');
 
     const cfg = window.BOOKING_CONFIG || {};
     const bacolodPolygon = cfg.bacolodPolygon || [];
@@ -754,36 +865,45 @@ function initBookingMap() {
     const initLng = customerLng || BACOLOD_LNG;
 
     try {
+        const isCoarsePointer = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
         map = L.map('bookingMap', {
             zoomControl: true,
-            scrollWheelZoom: true
+            scrollWheelZoom: false,
+            dragging: !isCoarsePointer,
+            touchZoom: !isCoarsePointer
         }).setView([initLat, initLng], 13);
 
-        let bookingTileLayer = null;
-        function updateBookingMapTheme() {
-            if (bookingTileLayer) {
-                map.removeLayer(bookingTileLayer);
-            }
-            bookingTileLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        const expandBookingMapBtn = document.getElementById('btnExpandBookingMap');
+        if (expandBookingMapBtn && !expandBookingMapBtn.dataset.expandBound) {
+            expandBookingMapBtn.dataset.expandBound = '1';
+            expandBookingMapBtn.addEventListener('click', function () {
+                const wrap = mapEl.closest('.map-card-wrapper');
+                if (!wrap) return;
+                const expanded = wrap.classList.toggle('is-map-expanded');
+                expandBookingMapBtn.setAttribute('aria-expanded', String(expanded));
+                expandBookingMapBtn.textContent = expanded ? 'Collapse Map' : 'Expand Map';
+                if (expanded) {
+                    map.dragging.enable();
+                    map.touchZoom.enable();
+                } else if (isCoarsePointer) {
+                    map.dragging.disable();
+                    map.touchZoom.disable();
+                }
+                setTimeout(() => { if (map) map.invalidateSize(); }, 120);
+            });
+        }
+
+        if (window.FixItMap) {
+            window.FixItMap.attachTileLayer(map, 'bookingMap', null);
+        } else {
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
                 attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors',
                 maxZoom: 19
             }).addTo(map);
         }
-        updateBookingMapTheme();
-        document.getElementById('themeToggle')?.addEventListener('click', () => {
-            setTimeout(updateBookingMapTheme, 80);
-        });
 
-        if (bacolodPolygon && bacolodPolygon.length > 0) {
-            const boundaryPolygonLayer = L.polygon(bacolodPolygon, {
-                color: '#6366F1',
-                weight: 2,
-                fillColor: '#6366F1',
-                fillOpacity: 0.05,
-                dashArray: '5, 5'
-            }).addTo(map);
-            boundaryPolygonLayer.bindTooltip('Bacolod City Service Zone (All eligible workers serve citywide)', { sticky: true });
-        }
+        const landOverlay = window.FixItServiceArea.addLandOverlay(map, land);
+        if (landOverlay) map.fitBounds(landOverlay.getBounds(), { padding: [20, 20] });
 
         map.on('click', function (e) {
             const lat = e.latlng.lat;
@@ -816,21 +936,28 @@ function initBookingMap() {
         });
         map.addControl(new GpsControl());
 
+        window.addEventListener('resize', () => {
+            if (map) map.invalidateSize();
+        }, { passive: true });
+
         setTimeout(() => {
             if (map) map.invalidateSize();
         }, 200);
 
         if (customerLat && customerLng) {
-            setCustomerLocation(customerLat, customerLng);
+            setCustomerLocation(customerLat, customerLng, true);
         }
     } catch (err) {
         console.error('Error initializing Leaflet map:', err);
+        map?.remove();
+        map = null;
+        throw err;
     }
 }
 
 function locateCustomerGps() {
-    if (!navigator.geolocation) {
-        bookingToast.warning('Geolocation Unavailable', 'Geolocation is not supported by your browser.');
+    if (!window.isSecureContext || !navigator.geolocation) {
+        bookingToast.warning('Location access unavailable', 'Open the site over HTTPS to use GPS, or enter your street and barangay in Step 2.');
         return;
     }
     bookingToast.info('Locating', 'Fetching current GPS location...');
@@ -848,7 +975,9 @@ function locateCustomerGps() {
             bookingToast.success('Location Found', 'Pinned your location in Bacolod City.');
         },
         function (err) {
-            bookingToast.warning('Location Notice', 'Could not obtain GPS coordinates. Please click on the map to pin your location.');
+            bookingToast.warning('Could not use your location', err?.code === 1
+                ? 'Allow location in your browser’s site settings, or enter your street and barangay in Step 2.'
+                : 'Try GPS again where you have a clear signal, pin your location on the map, or enter your address in Step 2.');
         },
         { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 }
     );
@@ -896,73 +1025,39 @@ function fuzzyMatchBarangay(candidate) {
     return null;
 }
 
-function reverseGeocodeAddress(lat, lng, baseUrl) {
-    const url = baseUrl + '/api/reverse_geocode.php?lat=' + encodeURIComponent(lat) + '&lng=' + encodeURIComponent(lng);
-    fetch(url, { credentials: 'same-origin' })
-        .then(res => res.ok ? res.json() : null)
-        .then(data => {
-            if (!data || !data.success || !data.address) return;
-            const addr = data.address;
-
-            const streetVal = addr.road || addr.pedestrian || addr.street || addr.neighbourhood || addr.suburb || '';
-            const streetInput = document.getElementById('inputStreet');
-            if (streetInput && streetVal) {
-                streetInput.value = streetVal;
-            }
-
-            const candidates = [
-                addr.quarter,
-                addr.suburb,
-                addr.village,
-                addr.neighbourhood,
-                addr.city_district,
-                addr.residential
-            ].filter(Boolean);
-
-            let matchedBarangay = null;
-            for (const cand of candidates) {
-                matchedBarangay = fuzzyMatchBarangay(cand);
-                if (matchedBarangay) break;
-            }
-
-            if (!matchedBarangay && data.display_name) {
-                const parts = data.display_name.split(',').map(s => s.trim());
-                for (const part of parts) {
-                    matchedBarangay = fuzzyMatchBarangay(part);
-                    if (matchedBarangay) break;
-                }
-            }
-
-            if (matchedBarangay) {
-                const brgySelect = document.getElementById('inputBarangay');
-                if (brgySelect) {
-                    brgySelect.value = matchedBarangay;
-                }
-            }
-
-            updateLiveSummary();
-        })
-        .catch(() => { });
+function showManualPinConfirmation() {
+    const status = document.getElementById('bookingGeocodeStatus');
+    const confirmation = document.getElementById('destination');
+    if (status) status.textContent = 'For privacy, this address is not sent to a public lookup. Check the map pin and confirm the destination yourself.';
+    if (confirmation) confirmation.disabled = false;
 }
 
-function debounceReverseGeocode(lat, lng, baseUrl) {
-    if (reverseGeocodeTimer) clearTimeout(reverseGeocodeTimer);
-    reverseGeocodeTimer = setTimeout(() => {
-        reverseGeocodeAddress(lat, lng, baseUrl);
-    }, 600);
-}
-
-function setCustomerLocation(lat, lng) {
+function setCustomerLocation(lat, lng, restore = false) {
     if (!isWithinBacolodPolygon(lat, lng)) return;
+    invalidateAddressLookup();
     if (lat !== customerLat || lng !== customerLng) {
         const confirmation = document.querySelector('input[name="destination_confirmed"]');
-        if (confirmation) confirmation.checked = false;
+        if (confirmation) { confirmation.checked = false; confirmation.disabled = false; }
+        selectedWorker = null;
+        const postWorker = document.getElementById('postWorkerId');
+        if (postWorker) postWorker.value = '';
     }
     customerLat = lat;
     customerLng = lng;
     hasCustomCustomerPin = true;
+    const postLat = document.getElementById('postLat');
+    const postLng = document.getElementById('postLng');
+    if (postLat) postLat.value = lat;
+    if (postLng) postLng.value = lng;
+    clearBookingFieldError(document.getElementById('destination'));
 
-    if (!map) return;
+    if (!map) {
+        if (!restore) {
+            showManualPinConfirmation();
+            fetchWorkersViaDSS();
+        }
+        return;
+    }
 
     if (customerMarker) {
         customerMarker.setLatLng([lat, lng]);
@@ -1014,15 +1109,28 @@ function setCustomerLocation(lat, lng) {
         overlayText.textContent = 'Service address pinned in Bacolod City. Workers sorted by proximity.';
     }
 
+    if (!restore) {
+        showManualPinConfirmation();
+        fetchWorkersViaDSS();
+    }
+}
+
+function clearCustomerLocation() {
+    invalidateAddressLookup();
+    customerLat = null;
+    customerLng = null;
+    hasCustomCustomerPin = false;
+    selectedWorker = null;
+    const postWorker = document.getElementById('postWorkerId');
+    if (postWorker) postWorker.value = '';
     const postLat = document.getElementById('postLat');
     const postLng = document.getElementById('postLng');
-    if (postLat) postLat.value = lat;
-    if (postLng) postLng.value = lng;
-
-    const baseUrl = window.BOOKING_CONFIG?.baseUrl || '';
-    debounceReverseGeocode(lat, lng, baseUrl);
-
-    fetchWorkersViaDSS();
+    if (postLat) postLat.value = '';
+    if (postLng) postLng.value = '';
+    if (map && customerMarker) {
+        map.removeLayer(customerMarker);
+        customerMarker = null;
+    }
 }
 
 function onCategoryFilterChange() {
@@ -1069,9 +1177,10 @@ function updateScheduledAtHiddenInput() {
     if (hidden) hidden.value = dt || '';
 
     const display = document.getElementById('step2AppointmentDisplay');
+    if (display && !dt) display.textContent = 'Choose a date and time in Step 1';
     const slotSelect = document.getElementById('filterBookingSlot');
     const dateInput = document.getElementById('filterBookingDate')?.value;
-    if (display && dateInput) {
+    if (display && dt) {
         const d = new Date(dateInput + 'T00:00:00');
         const dateStr = d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
         const timeLabel = slotSelect?.value === 'immediate'
@@ -1086,12 +1195,59 @@ function onSortChange() {
     fetchWorkersViaDSS();
 }
 
-let discoverySequence = 0, discoveryController = null;
+let discoverySequence = 0, discoveryController = null, discoveryState = 'loading';
+function changeSearchAppointment() {
+    const field = document.getElementById('filterBookingDate');
+    field?.scrollIntoView({ block: 'center' });
+    field?.focus();
+}
+function clearSearchFilters() {
+    document.getElementById('filterCategory').value = '';
+    const date = document.getElementById('filterBookingDate');
+    date.value = date.min;
+    document.getElementById('filterBookingSlot').value = '';
+    document.getElementById('dssSortSelect').value = 'recommended';
+    for (const id of ['estimatedDurationSelect', 'searchDurationSelect']) {
+        const duration = document.getElementById(id);
+        if (duration) duration.value = '2';
+    }
+    clearSlotSelection();
+    updateScheduledAtHiddenInput();
+    onCategoryFilterChange();
+}
+function minimumLaborLabel(worker) {
+    const hours = Number(worker.minimum_billable_hours ?? 1);
+    const rate = Number(worker.hourly_rate);
+    return `₱${(Math.round(rate * 100 * hours) / 100).toFixed(2)} minimum labor (${hours} h)`;
+}
+
+function renderSearchRecovery(container, failed) {
+    container.innerHTML = '<div class="search-recovery"><h4></h4><p></p><div class="search-recovery-actions"></div></div>';
+    container.querySelector('h4').textContent = failed ? 'Search could not load' : 'No workers match this appointment';
+    container.querySelector('p').textContent = failed
+        ? 'Your selections are saved on this page. Check your connection and try again.'
+        : 'Try another date or start time, or adjust the duration if the work needs less time. You can also clear your filters to browse again.';
+    const actions = container.querySelector('.search-recovery-actions');
+    const add = (label, handler, primary) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'btn ' + (primary ? 'btn-primary' : 'btn-outline');
+        button.textContent = label;
+        button.addEventListener('click', handler);
+        actions.append(button);
+    };
+    if (failed) add('Retry search', fetchWorkersViaDSS, true);
+    else {
+        add('Change date or time', changeSearchAppointment, true);
+        add('Clear filters', clearSearchFilters, false);
+    }
+}
 function fetchWorkersViaDSS() {
     const sequence = ++discoverySequence;
+    discoveryState = 'loading';
     discoveryController?.abort();
     const controller = discoveryController = new AbortController();
-    const timeout = setTimeout(()=>controller.abort(),12000);
+    const timeout = setTimeout(() => controller.abort(), 12000);
     const cat = document.getElementById('filterCategory')?.value || '';
     const dateVal = document.getElementById('filterBookingDate')?.value || '';
     const slotVal = document.getElementById('filterBookingSlot')?.value || '';
@@ -1099,6 +1255,23 @@ function fetchWorkersViaDSS() {
     const overlayText = document.getElementById('mapOverlayText');
     const listContainer = document.getElementById('workersListContainer');
     const countLabel = document.getElementById('workerCountLabel');
+    const summary = document.getElementById('discoverySummary');
+    if (!Number.isFinite(customerLat) || !Number.isFinite(customerLng)) {
+        clearTimeout(timeout);
+        discoveryState = 'idle';
+        if (listContainer) { listContainer.textContent = 'Choose and pin the service destination to see nearby workers.'; listContainer.removeAttribute('aria-busy'); }
+        if (countLabel) countLabel.textContent = 'Select a destination';
+        workersData = [];
+        if (btn) { btn.disabled = false; btn.textContent = 'Search Bacolod Workers'; }
+        if (overlayText) overlayText.textContent = 'Pin the service destination first';
+        return;
+    }
+    if (summary) summary.textContent = [
+        document.getElementById('filterCategory')?.selectedOptions[0]?.textContent || 'All services',
+        dateVal,
+        !slotVal || slotVal === 'immediate' ? 'Any eligible time' : slotVal
+    ].filter(Boolean).join(' · ');
+    listContainer?.setAttribute('aria-busy', 'true');
 
     const hourIcon = window.BOOKING_CONFIG?.svgIcons?.hourglass14 || '';
     const searchIcon = window.BOOKING_CONFIG?.svgIcons?.search14 || '';
@@ -1123,8 +1296,7 @@ function fetchWorkersViaDSS() {
     const baseUrl = window.BOOKING_CONFIG?.baseUrl || '';
     // Omit an absent location so the API can disclose its unchanged city-centre reference.
     const hasServiceCoordinates = Number.isFinite(customerLat) && Number.isFinite(customerLng);
-    let url = baseUrl + '/api/dss.php?sort=' + encodeURIComponent(sortVal)
-        + (hasServiceCoordinates ? '&lat=' + lat + '&lng=' + lng : '')
+    let url = baseUrl + '/api/dss.php?view=cards&sort=' + encodeURIComponent(sortVal)
         + (cat ? '&category=' + cat : '');
     if (dateVal) url += '&date=' + encodeURIComponent(dateVal);
     if (slotVal) url += '&slot=' + encodeURIComponent(slotVal);
@@ -1133,7 +1305,12 @@ function fetchWorkersViaDSS() {
     if (listContainer) listContainer.textContent = 'Checking eligible workers...';
     if (countLabel) countLabel.textContent = 'Checking availability...';
     workersData = [];
-    fetch(url, {signal:controller.signal})
+    const request = { signal: controller.signal };
+    if (hasServiceCoordinates) {
+        request.method = 'POST';
+        request.body = new URLSearchParams({ lat, lng });
+    }
+    fetch(url, request)
         .then(async res => { const data = await res.json(); if (!res.ok) throw new Error(data.error || 'Unable to load workers.'); return data; })
         .then(data => {
             if (sequence !== discoverySequence) return;
@@ -1146,7 +1323,20 @@ function fetchWorkersViaDSS() {
 
             const workers = Array.isArray(data) ? data : (data.workers || []);
             workersData = workers;
-            if (selectedWorker && !workers.some(w=>Number(w.id)===Number(selectedWorker.id))) clearPreselectedWorker();
+            discoveryState = 'ready';
+            const worker = getSelectedWorker();
+            const match = worker && workers.find(w => Number(w.id) === Number(worker.id));
+            const feedback = document.getElementById('bookingSearchFeedback');
+            if (feedback) feedback.textContent = worker && !match
+                ? `${worker.name} doesn’t match this search. Try another date, time or duration, or choose another worker.`
+                : '';
+            if (match) {
+                selectedWorker = match;
+                updateStep2WorkerUI(match);
+            }
+            if (document.getElementById('filterBookingSlotError')?.textContent.startsWith('Availability is being checked.')) {
+                clearBookingFieldError(document.getElementById('filterBookingSlot'));
+            }
             if (countLabel) {
                 countLabel.textContent = `${workers.length} eligible worker${workers.length === 1 ? '' : 's'}`;
             }
@@ -1158,19 +1348,7 @@ function fetchWorkersViaDSS() {
             listContainer.innerHTML = '';
 
             if (workers.length === 0) {
-                const search24 = window.BOOKING_CONFIG?.svgIcons?.search24 || '';
-                listContainer.innerHTML = `
-                    <div style="text-align:center;padding:2.5rem 1.5rem;color:var(--text-muted);border:1px dashed var(--border);border-radius:var(--radius-lg);background:var(--bg-secondary);">
-                        <div style="width:48px;height:48px;margin:0 auto 1rem;border-radius:50%;background:rgba(99,102,241,0.1);color:var(--color-primary);display:flex;align-items:center;justify-content:center;">
-                            ${search24}
-                        </div>
-                        <h4 style="margin:0 0 0.5rem;color:var(--text-primary);font-size:1.05rem;">No Eligible Workers Found</h4>
-                        <p style="margin:0 0 1rem;font-size:0.85rem;line-height:1.5;">No active verified workers currently matched this service and slot in Bacolod City. Try expanding your search or selecting a different time slot.</p>
-                        <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('filterCategory').value='';document.getElementById('filterBookingSlot').value='immediate';onCategoryFilterChange();">
-                            Reset Filters
-                        </button>
-                    </div>
-                `;
+                renderSearchRecovery(listContainer, false);
                 return;
             }
 
@@ -1191,13 +1369,23 @@ function fetchWorkersViaDSS() {
 
             workers.forEach((w, idx) => {
                 const ratingDisplay = getWorkerRatingDisplay(w);
+                const presenceClass = w.can_book_immediate ? 'online' : (w.is_busy ? 'busy' : 'offline');
+                const disp = {
+                    presenceClass,
+                    presenceText: w.status_label || 'Check schedule',
+                    labelClass: presenceClass,
+                    statusLabel: w.can_book_immediate
+                        ? 'Online · Check appointment schedule'
+                        : (w.accepts_advance_booking ? 'Advance Booking Available' : (w.status_label || 'Offline · Check Schedule')),
+                    disclaimer: 'Check availability for your selected appointment.'
+                };
                 const currentSel = getSelectedWorker();
                 const isSelected = currentSel && Number(currentSel.id) === Number(w.id);
                 const isTopMatch = idx === 0 && sortVal === 'recommended';
 
                 const avatarImg = w.avatar
                     ? `<img src="${w.avatar}" alt="${w.name}" style="width:38px;height:38px;border-radius:50%;object-fit:cover;">`
-                    : `<div style="width:38px;height:38px;border-radius:50%;background:linear-gradient(135deg,var(--color-primary),var(--color-secondary));color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:1rem;">${w.name.charAt(0)}</div>`;
+                    : `<div style="width:38px;height:38px;border-radius:50%;background:var(--color-primary);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:1rem;">${w.name.charAt(0)}</div>`;
 
                 let marker = null;
                 if (map && w.lat && w.lng) {
@@ -1247,14 +1435,12 @@ function fetchWorkersViaDSS() {
                     const filterCatVal = document.getElementById('filterCategory')?.value || '';
                     const escapeName = escapeWorkerMapText(w.name);
                     const escapeService = escapeWorkerMapText(w.service || 'Skilled Professional');
-                    const hourlyRateFormatted = Number(w.hourly_rate || 0).toLocaleString('en-PH', { minimumFractionDigits: 0, maximumFractionDigits: 0 });
+                    const hourlyRateFormatted = Number(w.hourly_rate || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
                     const distFormatted = (w.distance_km !== null && w.distance_km !== undefined)
                         ? `${Number(w.distance_km).toFixed(2)} km straight-line`
                         : 'Bacolod City';
 
-                    const statusBadgeText = w.can_book_immediate
-                        ? 'Online · Check appointment schedule'
-                        : (w.accepts_advance_booking ? 'Advance Booking Available' : (w.status_label || 'Offline · Check Schedule'));
+                    const statusBadgeText = disp.statusLabel;
 
                     const statusBadgeClass = w.can_book_immediate ? 'badge-available' : (w.accepts_advance_booking ? 'badge-advance' : 'badge-offline');
 
@@ -1266,7 +1452,7 @@ function fetchWorkersViaDSS() {
                         ? `<span class="popup-rating-stars"><svg width="13" height="13" fill="#F59E0B" viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg> <strong>${ratingDisplay.label}</strong> <span class="popup-review-count">(${ratingDisplay.reviewCount})</span></span>`
                         : `<span class="popup-rating-new"><svg width="12" height="12" fill="#10B981" viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg> ${ratingDisplay.label}</span>`;
 
-                    const ctaLabel = w.can_book_immediate ? 'Book Now →' : (w.accepts_advance_booking ? 'Choose Date →' : 'View Schedule →');
+                    const ctaLabel = 'Choose worker';
 
                     const popupScore = w.score_breakdown?.match_pct;
                     const popupHtml = `
@@ -1274,7 +1460,7 @@ function fetchWorkersViaDSS() {
                             <div class="popup-card-header">
                                 <div class="popup-avatar-wrapper">
                                     ${popupAvatar}
-                                    <span class="popup-status-indicator ${statusClass}"></span>
+                                    <span class="popup-status-indicator ${disp.presenceClass}" title="${escapeWorkerMapText(disp.presenceText)}"></span>
                                 </div>
                                 <div class="popup-header-info">
                                     <div class="popup-name-row">
@@ -1303,10 +1489,11 @@ function fetchWorkersViaDSS() {
                                 </div>
                             </div>
 
+                            <p class="booking-help">Bacolod City · ${minimumLaborLabel(w)}<br><span style="font-size:0.68rem;color:var(--text-muted);display:block;margin-top:2px;">${escapeWorkerMapText(disp.disclaimer)}</span></p>
                             <p class="dss-map-score">Ranking score: ${Number.isFinite(popupScore) ? popupScore : 'Unavailable'} / 100 · Approximate straight-line distance</p>
                             <button type="button" class="btn btn-ghost btn-sm" data-dss-worker-id="${Number(w.id)}" aria-controls="dssPopover_${Number(w.id)}" aria-expanded="false" onclick="toggleRankPopover(event, ${Number(w.id)})">Why this ranking?</button>
                             <div class="popup-card-actions">
-                                <a href="${baseUrl}/customer/worker_profile.php?id=${w.id}${filterCatVal ? '&category=' + encodeURIComponent(filterCatVal) : ''}" target="_blank" class="popup-btn-profile">
+                                <a href="${baseUrl}/customer/worker_profile.php?id=${w.id}${filterCatVal ? '&category=' + encodeURIComponent(filterCatVal) : ''}" target="_blank" class="popup-btn-profile" onclick="openWorkerProfileModal('${w.id}', '${filterCatVal || ''}'); return false;">
                                     Profile
                                 </a>
                                 <button type="button" class="btn-worker-map-select popup-btn-select" data-worker-id="${w.id}">
@@ -1393,15 +1580,13 @@ function fetchWorkersViaDSS() {
                     }
                 };
 
-                const statusDotClass = w.can_book_immediate ? 'online' : (w.is_busy ? 'busy' : 'offline');
-
                 const cardAvatarHtml = `
                     <div class="worker-avatar-wrap">
                         ${w.avatar
                         ? `<img src="${w.avatar}" class="worker-avatar-thumb" alt="${escapeWorkerMapText(w.name)}">`
                         : `<div class="worker-avatar-placeholder">${w.name ? escapeWorkerMapText(w.name.charAt(0).toUpperCase()) : 'W'}</div>`
                     }
-                        <span class="worker-status-dot-badge ${statusDotClass}" title="${escapeWorkerMapText(w.status_label || 'Status')}"></span>
+                        <span class="worker-status-dot-badge ${disp.presenceClass}" title="${escapeWorkerMapText(disp.presenceText)}"></span>
                     </div>
                 `;
 
@@ -1437,7 +1622,7 @@ function fetchWorkersViaDSS() {
                     ${dssRankPopoverHtml}
 
                     <div class="worker-card-main-col">
-                        <div style="display:flex;align-items:flex-start;gap:0.85rem;">
+                        <div class="worker-card-identity">
                             ${cardAvatarHtml}
                             <div style="flex:1;min-width:0;">
                                 <div class="worker-name-group">
@@ -1451,9 +1636,9 @@ function fetchWorkersViaDSS() {
                                 <div class="worker-meta-stats" style="margin-top:4px;">
                                     <span class="meta-stat-item meta-rating-val">
                                         ${ratingDisplay.hasReviews
-                                            ? `<svg width="12" height="12" fill="#F59E0B" viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
+                        ? `<svg width="12" height="12" fill="#F59E0B" viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
                                                ${ratingDisplay.label} <span style="color:var(--text-muted);font-weight:normal;">(${ratingDisplay.reviewCount})</span>`
-                                            : ratingDisplay.label}
+                        : ratingDisplay.label}
                                     </span>
                                     <span class="meta-stat-sep">•</span>
                                     <span class="meta-stat-item"><span>${w.total_jobs || 0} jobs</span></span>
@@ -1467,22 +1652,25 @@ function fetchWorkersViaDSS() {
                             </div>
                         ` : ''}
 
-                        <div class="worker-availability-label ${statusDotClass}" style="margin-top:2px;">
+                        <div class="worker-availability-label ${disp.labelClass}" style="margin-top:2px;">
                             <span class="avail-status-dot"></span>
-                            <span>${escapeWorkerMapText(w.status_label || (w.can_book_immediate ? 'Available Now' : 'Accepts Bookings'))}</span>
+                            <span class="avail-status-text">${escapeWorkerMapText(disp.statusLabel)}</span>
+                        </div>
+                        <div class="worker-schedule-disclaimer">
+                            ${escapeWorkerMapText(disp.disclaimer)}
                         </div>
                     </div>
 
                     <div class="worker-card-financial-col">
-                        <div style="text-align:right;width:100%;">
+                        <div>
                             <div class="worker-price-group">
-                                <span class="worker-hourly-rate">₱${Number(w.hourly_rate).toFixed(0)}</span>
+                                <span class="worker-hourly-rate">₱${Number(w.hourly_rate).toFixed(2)}</span>
                                 <span class="worker-rate-unit">/hr</span>
-                                <div class="worker-price-subtext">Cash upon completion</div>
+                                <div class="worker-price-subtext">${minimumLaborLabel(w)}<br>Service area: Bacolod City</div>
                             </div>
                         </div>
 
-                        <div style="display:flex;flex-direction:column;align-items:flex-end;gap:5px;width:100%;">
+                        <div class="worker-card-ranking">
                             <button type="button" class="dss-match-badge-btn" onclick="toggleRankPopover(event, '${w.id}')" title="View ranking explanation" aria-label="Ranking explanation for ${escapeWorkerMapText(w.name)}" data-dss-worker-id="${Number(w.id)}" aria-controls="dssPopover_${Number(w.id)}" aria-expanded="false">
                                 <svg width="11" height="11" fill="currentColor" viewBox="0 0 24 24"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
                                 <span>${Number.isFinite(sb.match_pct) ? sb.match_pct : 'Unavailable'} / 100</span>
@@ -1494,11 +1682,11 @@ function fetchWorkersViaDSS() {
                             </span>
                         </div>
 
-                        <div style="width:100%;display:flex;flex-direction:column;gap:4px;">
-                            <button type="button" class="btn-worker-card-select" data-worker-id="${w.id}" style="width:100%;">
-                                Book Now →
+                        <div class="worker-card-buttons">
+                            <button type="button" class="btn-worker-card-select" data-worker-id="${w.id}">
+                                Choose worker
                             </button>
-                            <a href="${baseUrl}/customer/worker_profile.php?id=${w.id}${filterCatVal ? '&category=' + encodeURIComponent(filterCatVal) : ''}" target="_blank" class="btn-card-profile" onclick="event.stopPropagation()" style="font-size:0.72rem;padding:3px 8px;text-align:center;">
+                            <a href="${baseUrl}/customer/worker_profile.php?id=${w.id}${filterCatVal ? '&category=' + encodeURIComponent(filterCatVal) : ''}" target="_blank" class="btn-card-profile" onclick="event.stopPropagation(); openWorkerProfileModal('${w.id}', '${filterCatVal || ''}'); return false;">
                                 View Profile
                             </a>
                         </div>
@@ -1523,7 +1711,8 @@ function fetchWorkersViaDSS() {
         })
         .catch(err => {
             if (sequence !== discoverySequence) return;
-            if (listContainer) listContainer.textContent = 'Unable to load eligible workers. Please retry.';
+            discoveryState = 'failed';
+            if (listContainer) renderSearchRecovery(listContainer, true);
             if (countLabel) countLabel.textContent = 'Availability unavailable';
             console.error('Error fetching workers:', err);
             if (btn) {
@@ -1533,7 +1722,10 @@ function fetchWorkersViaDSS() {
             if (overlayText) {
                 overlayText.textContent = 'Error loading workers. Please retry.';
             }
-        }).finally(()=>clearTimeout(timeout));
+        }).finally(() => {
+            clearTimeout(timeout);
+            if (sequence === discoverySequence) listContainer?.setAttribute('aria-busy', 'false');
+        });
 }
 
 // ── Schedule Picker ──────────────────────────────────────────────
@@ -1556,12 +1748,11 @@ function getTodayStr() {
 }
 
 function getMaxDateStr() {
-    const d = new Date();
-    d.setDate(d.getDate() + 30);
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
+    const inputMax = document.getElementById('filterBookingDate')?.getAttribute('max');
+    if (inputMax && /^\d{4}-\d{2}-\d{2}$/.test(inputMax)) {
+        return inputMax;
+    }
+    return null;
 }
 
 function renderCalendar() {
@@ -1597,7 +1788,7 @@ function renderCalendar() {
         cell.setAttribute('role', 'gridcell');
         cell.setAttribute('aria-label', `${monthNames[month]} ${d}, ${year}`);
 
-        if (dayStr < todayStr || dayStr > maxStr) {
+        if (dayStr < todayStr || (maxStr && dayStr > maxStr)) {
             cell.classList.add('disabled');
             cell.disabled = true;
         } else {
@@ -1627,7 +1818,13 @@ let slotRequestSeq = 0;
 let slotAbortController = null;
 let slotValidationPending = false;
 
-function bookingDurationChanged() {
+function bookingDurationChanged(source) {
+    if (source) {
+        for (const id of ['estimatedDurationSelect', 'searchDurationSelect']) {
+            const input = document.getElementById(id);
+            if (input && input !== source) input.value = source.value;
+        }
+    }
     fetchWorkersViaDSS();
     updateCostBreakdown();
     const worker = getSelectedWorker();
@@ -1837,97 +2034,75 @@ function selectSlot(slot, btnEl) {
 
 // ── DSS Rank Breakdown Popovers ──────────────────────────────────
 let lastDssTrigger = null;
-window.closeAllRankPopovers = function(e, restoreFocus = false) {
+window.closeAllRankPopovers = function (e, restoreFocus = false) {
     if (e) e.stopPropagation();
-    document.querySelectorAll('.dss-rank-popover').forEach(p=>{p.hidden=true;p.style.display='none';});
-    document.querySelectorAll('[data-dss-worker-id]').forEach(b=>b.setAttribute('aria-expanded','false'));
+    document.querySelectorAll('.dss-rank-popover').forEach(p => { p.hidden = true; p.style.display = 'none'; });
+    document.querySelectorAll('[data-dss-worker-id]').forEach(b => b.setAttribute('aria-expanded', 'false'));
     if (restoreFocus && lastDssTrigger?.isConnected) lastDssTrigger.focus();
 };
-window.toggleRankPopover = function(e, id) {
+window.toggleRankPopover = function (e, id) {
     if (e) e.stopPropagation();
-    const target=document.getElementById('dssPopover_'+Number(id));
-    if(!target){bookingToast.info('Ranking details unavailable','Refresh the current search or choose a valid schedule to view this worker’s ranking.');return;}
-    const wasOpen=!target.hidden;
+    const target = document.getElementById('dssPopover_' + Number(id));
+    if (!target) { bookingToast.info('Ranking details unavailable', 'Refresh the current search or choose a valid schedule to view this worker’s ranking.'); return; }
+    const wasOpen = !target.hidden;
     closeAllRankPopovers();
-    if(wasOpen)return;
-    lastDssTrigger=e?.currentTarget || document.querySelector('.dss-match-badge-btn[data-dss-worker-id="'+Number(id)+'"]');
-    document.querySelectorAll('[data-dss-worker-id="'+Number(id)+'"]').forEach(b=>b.setAttribute('aria-expanded','true'));
-    target.hidden=false;target.style.display='block';target.scrollIntoView({block:'nearest'});target.focus({preventScroll:true});
+    if (wasOpen) return;
+    lastDssTrigger = e?.currentTarget || document.querySelector('.dss-match-badge-btn[data-dss-worker-id="' + Number(id) + '"]');
+    document.querySelectorAll('[data-dss-worker-id="' + Number(id) + '"]').forEach(b => b.setAttribute('aria-expanded', 'true'));
+    target.hidden = false; target.style.display = 'block'; target.scrollIntoView({ block: 'nearest' }); target.focus({ preventScroll: true });
 };
-document.addEventListener('click', e=>{if(!e.target.closest('.dss-rank-popover'))closeAllRankPopovers();});
-document.addEventListener('keydown', e=>{if(e.key==='Escape'&&document.querySelector('.dss-rank-popover:not([hidden])')){e.preventDefault();closeAllRankPopovers(e,true);}});
+document.addEventListener('click', e => { if (!e.target.closest('.dss-rank-popover')) closeAllRankPopovers(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && document.querySelector('.dss-rank-popover:not([hidden])')) { e.preventDefault(); closeAllRankPopovers(e, true); } });
 
 // ── Duplicate Submission & Repeated Click Defense ─────────────────
 function initBookingFormSubmission() {
     const form = document.getElementById('bookingMainForm');
     const submitBtn = document.getElementById('btnConfirmBook');
-    if (!form || !submitBtn) return;
+    const status = document.getElementById('bookingSubmitStatus');
+    const historyLink = document.getElementById('bookingCheckHistory');
+    if (!form || !submitBtn || !status || !historyLink) return;
 
-    form.addEventListener('submit', function (e) {
-        if (slotValidationPending) {
-            e.preventDefault();
-            bookingToast.warning('Checking schedule', 'Please wait for duration-aware availability to finish.');
-            return false;
-        }
-        if (isSubmitting) {
-            e.preventDefault();
-            return false;
-        }
+    function showUnknownOutcome() {
+        status.textContent = 'We haven’t received confirmation yet. Look for this worker and appointment in Booking History. If the request isn’t there yet, wait and refresh before trying again.';
+        historyLink.hidden = false;
+    }
 
-        // Validate required fields before disabling
-        const descInput = document.getElementById('inputJobDescription');
-        const schedInput = document.getElementById('inputScheduledAt');
-        const workerId = document.getElementById('postWorkerId')?.value;
-        const catId = document.getElementById('inputCategory')?.value;
-
-        if (!workerId || workerId === '0') {
+    form.addEventListener('submit', e => {
+        if (isSubmitting || submitBtn.disabled) {
             e.preventDefault();
-            bookingToast.warning('Missing Worker', 'Please choose a skilled worker first.');
-            if (typeof goToStep === 'function') goToStep(1);
-            return false;
+            return;
         }
-        if (!catId) {
+        if (!validateStep2()) {
             e.preventDefault();
-            bookingToast.warning('Missing Service', 'Please choose a service category.');
-            if (typeof goToStep === 'function') goToStep(1);
-            return false;
+            return;
         }
-        if (!schedInput || !schedInput.value) {
+        if (currentStep !== 3) {
             e.preventDefault();
-            bookingToast.warning('Missing Schedule', 'Please select an available appointment time slot.');
-            return false;
+            goToStep(3);
+            return;
         }
-        if (!descInput || descInput.value.trim().length < 5) {
+        const agreement = document.getElementById('cancellationPolicyAgreement');
+        if (agreement && !agreement.checked) {
             e.preventDefault();
-            bookingToast.warning('Job Description Required', 'Please provide at least 5 characters describing the job.');
-            descInput?.focus();
-            return false;
+            bookingFieldError(agreement.id, 'Read and agree to the cancellation policy before sending the request.');
+            return;
         }
-
-        // Lock form and submit button
+        if (navigator.onLine === false) {
+            e.preventDefault();
+            status.textContent = 'You’re offline. Reconnect and then send the request. Your details are still here.';
+            return;
+        }
         isSubmitting = true;
         submitBtn.disabled = true;
-        submitBtn.style.opacity = '0.7';
-        submitBtn.style.cursor = 'not-allowed';
-        const originalContent = submitBtn.innerHTML;
-        submitBtn.innerHTML = `
-            <svg class="spinner" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="animation:spin 1s linear infinite;display:inline-block;vertical-align:middle;margin-right:6px;">
-                <circle cx="12" cy="12" r="10" stroke-opacity="0.25"></circle>
-                <path d="M12 2a10 10 0 0 1 10 10" stroke-opacity="0.9"></path>
-            </svg>
-            Submitting Booking...
-        `;
-
-        // Safety timeout in case navigation is delayed or cancelled
-        setTimeout(() => {
-            if (isSubmitting) {
-                isSubmitting = false;
-                submitBtn.disabled = false;
-                submitBtn.style.opacity = '1';
-                submitBtn.style.cursor = 'pointer';
-                submitBtn.innerHTML = originalContent;
-            }
-        }, 15000);
+        status.textContent = 'Sending your request…';
+        // Navigation may be slow even if the server has committed the booking.
+        setTimeout(showUnknownOutcome, 15000);
+    });
+    window.addEventListener('pageshow', e => {
+        if (e.persisted && isSubmitting) {
+            submitBtn.disabled = true;
+            showUnknownOutcome();
+        }
     });
 }
 
@@ -1936,10 +2111,70 @@ function initBooking() {
     document.addEventListener('click', e => {
         const button = e.target.closest('.btn-worker-map-select');
         if (!button) return;
-        const worker = workersData.find(w=>Number(w.id)===Number(button.dataset.workerId));
+        const worker = workersData.find(w => Number(w.id) === Number(button.dataset.workerId));
         if (worker) selectWorker(worker);
     });
     const cfg = window.BOOKING_CONFIG || {};
+    const savedAddress = cfg.savedCustomerAddress;
+    const savedAddressButton = document.getElementById('useSavedBookingAddress');
+    const anotherAddressButton = document.getElementById('useAnotherBookingAddress');
+    const addressHint = document.getElementById('bookingAddressChoiceHint');
+    const destinationConfirmation = document.getElementById('destination');
+    const setAddressChoice = (usingSaved) => {
+        savedAddressButton?.setAttribute('aria-pressed', usingSaved ? 'true' : 'false');
+        anotherAddressButton?.setAttribute('aria-pressed', usingSaved ? 'false' : 'true');
+        if (addressHint) addressHint.textContent = usingSaved
+            ? 'Your saved address is prefilled. Confirm the destination for this booking or choose another one.'
+            : 'Enter the destination for this booking and set its pin on the map. Your saved default address will not change.';
+    };
+    savedAddressButton?.addEventListener('click', () => {
+        if (!savedAddress) return;
+        const street = document.getElementById('inputStreet');
+        const barangay = document.getElementById('inputBarangay');
+        const house = document.getElementById('inputHouse');
+        if (street) street.value = savedAddress.street;
+        if (barangay) barangay.value = savedAddress.barangay;
+        if (house) house.value = savedAddress.house || '';
+        if (destinationConfirmation) destinationConfirmation.checked = false;
+        setCustomerLocation(Number(savedAddress.lat), Number(savedAddress.lng), true);
+        map?.setView([Number(savedAddress.lat), Number(savedAddress.lng)], 15);
+        setAddressChoice(true);
+        updateLiveSummary();
+        showManualPinConfirmation();
+        fetchWorkersViaDSS();
+    });
+    anotherAddressButton?.addEventListener('click', () => {
+        const street = document.getElementById('inputStreet');
+        const barangay = document.getElementById('inputBarangay');
+        const house = document.getElementById('inputHouse');
+        if (street) street.value = '';
+        if (barangay) barangay.value = '';
+        if (house) house.value = '';
+        if (destinationConfirmation) destinationConfirmation.checked = false;
+        clearCustomerLocation();
+        setAddressChoice(false);
+        updateLiveSummary();
+        fetchWorkersViaDSS();
+        street?.focus();
+    });
+    ['inputHouse', 'inputStreet', 'inputBarangay'].forEach(id => {
+        const field = document.getElementById(id);
+        field?.addEventListener(id === 'inputBarangay' ? 'change' : 'input', () => {
+            invalidateAddressLookup();
+            if (destinationConfirmation) destinationConfirmation.checked = false;
+            if (addressHint) addressHint.textContent = 'Your address changed. Check the map pin, move it if needed, then confirm the address and pin for this booking.';
+            if (savedAddressButton) setAddressChoice(false);
+            clearCustomerLocation();
+            fetchWorkersViaDSS();
+        });
+    });
+    if (savedAddressButton) setAddressChoice(!cfg.restoringDraft);
+    document.addEventListener('input', e => {
+        if (e.target.id) clearBookingFieldError(e.target);
+    });
+    document.addEventListener('change', e => {
+        if (e.target.id) clearBookingFieldError(e.target);
+    });
     if (cfg.preselectedWorker) {
         selectedWorker = cfg.preselectedWorker;
     }
@@ -1948,15 +2183,23 @@ function initBooking() {
         const catSelect = document.getElementById('filterCategory');
         if (catSelect) catSelect.value = selectedServiceId;
     }
-    if (isWithinBacolodPolygon(Number(cfg.customerLat), Number(cfg.customerLng))) {
-        customerLat = Number(cfg.customerLat); customerLng = Number(cfg.customerLng);
+    const restoredLat = Number(document.getElementById('postLat')?.value);
+    const restoredLng = Number(document.getElementById('postLng')?.value);
+    if (isWithinBacolodPolygon(restoredLat, restoredLng)) {
+        customerLat = restoredLat;
+        customerLng = restoredLng;
+        hasCustomCustomerPin = true;
+    } else if (!cfg.restoringDraft && isWithinBacolodPolygon(Number(cfg.customerLat), Number(cfg.customerLng))) {
+        customerLat = Number(cfg.customerLat);
+        customerLng = Number(cfg.customerLng);
     }
 
-    // Initialize Map
-    initBookingMap();
+    if (customerLat !== null && customerLng !== null) setCustomerLocation(customerLat, customerLng, true);
+    if (customerLat !== null && customerLng !== null) showManualPinConfirmation();
 
     // Fetch workers via DSS immediately
     fetchWorkersViaDSS();
+    initializeBookingMap();
 
     // Initialize schedule hidden input and display
     updateScheduledAtHiddenInput();
@@ -1967,14 +2210,85 @@ function initBooking() {
     // Initialize Service Summary & Hint
     updateSelectedServiceSummary();
 
+    // Initialize Job Description Word Counter
+    initJobDescriptionWordCounter();
+
+    function updateBookingLiveEstimator() {
+        const summaryEl = document.getElementById('bookingEstSummary');
+        const rangeEl = document.getElementById('bookingEstRange');
+        const metaEl = document.getElementById('bookingEstMeta');
+        if (!summaryEl || !rangeEl) return;
+
+        const catSel = document.getElementById('filterCategory');
+        const dateEl = document.getElementById('filterBookingDate');
+        const slotEl = document.getElementById('filterBookingSlot');
+        const catText = catSel && catSel.value ? (catSel.options[catSel.selectedIndex]?.textContent?.trim() || '') : '';
+        const dateText = dateEl?.value || '';
+        const slotText = slotEl && slotEl.value ? (slotEl.options[slotEl.selectedIndex]?.textContent?.trim() || '') : '';
+        const w = typeof getSelectedWorker === 'function' ? getSelectedWorker() : selectedWorker;
+
+        const parts = [];
+        if (catText) parts.push(catText);
+        if (dateText) parts.push(dateText);
+        if (slotText) parts.push(slotText);
+        if (w?.name) parts.push(`Worker: ${w.name}`);
+
+        summaryEl.textContent = parts.length
+            ? parts.join(' · ')
+            : 'Select a service category, date, and start time to preview your booking estimate.';
+
+        if (w && (w.price_lower || w.price_upper)) {
+            const lo = Math.round(Number(w.price_lower || 0)).toLocaleString('en-PH');
+            const hi = Math.round(Number(w.price_upper || w.price_lower || 0)).toLocaleString('en-PH');
+            rangeEl.textContent = `₱${lo} – ₱${hi}`;
+            if (metaEl) metaEl.textContent = 'Itemized quotation confirmed before work';
+        } else if (w?.name) {
+            rangeEl.textContent = 'Itemized quote on review';
+            if (metaEl) metaEl.textContent = 'Final scope confirmed before work begins';
+        } else {
+            rangeEl.textContent = catText ? 'Compare workers below' : 'Pending selection';
+            if (metaEl) metaEl.textContent = 'Cash settled after completion';
+        }
+    }
+
+    ['filterCategory', 'filterBookingDate', 'filterBookingSlot'].forEach(id => {
+        document.getElementById(id)?.addEventListener('change', updateBookingLiveEstimator);
+    });
+    document.addEventListener('click', (ev) => {
+        if (ev.target?.closest?.('.btn-worker-card-select, .worker-card')) {
+            setTimeout(updateBookingLiveEstimator, 60);
+        }
+    });
+    updateBookingLiveEstimator();
+
     // If preselected worker exists, init step 2
     if (selectedWorker) {
         updateStep2WorkerUI(selectedWorker);
     }
+    const serverError = document.getElementById('globalErrorAlert');
+    if (serverError?.dataset.errorField) {
+        const id = serverError.dataset.errorField;
+        // With no eligible worker, keep the schedule and search controls visible.
+        if (getSelectedWorker() || id.startsWith('filter')) bookingFieldError(id, serverError.textContent.trim());
+        else serverError.focus();
+    } else if (cfg.restoringDraft && serverError) serverError.focus();
 }
 
 if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', initBooking);
 } else {
     initBooking();
+}
+
+// The shared profile dialog is also used by the customer dashboard.
+function openWorkerProfileModal(workerId, categoryId) {
+    const wid = Number(workerId);
+    const worker = workersData.find(item => Number(item.id) === wid)
+        || (Number(window.BOOKING_CONFIG?.preselectedWorker?.id) === wid ? window.BOOKING_CONFIG.preselectedWorker : null);
+    window.FixItWorkerProfileModal?.open(wid, worker, {
+        baseUrl: window.BOOKING_CONFIG?.baseUrl || '',
+        categoryId: Number(categoryId || selectedServiceId || 0),
+        loadProfile: !worker,
+        onChoose: selectWorker,
+    });
 }

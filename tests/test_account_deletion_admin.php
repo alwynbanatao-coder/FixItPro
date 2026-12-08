@@ -9,6 +9,8 @@ $customerId = 0;
 $requestIds = [];
 $server = null;
 $sessionId = bin2hex(random_bytes(16));
+$sessionDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'fixitpro-isolation35-' . bin2hex(random_bytes(8));
+$sessionDirCreated = false;
 $serverLogPath = tempnam(sys_get_temp_dir(), 'fixitpro-deletion-admin-');
 $serverLog = fopen($serverLogPath, 'w+');
 
@@ -18,7 +20,7 @@ function deletionAdminRequest(string $url, string $sessionId, string $method, ?s
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_FOLLOWLOCATION => false,
         CURLOPT_CUSTOMREQUEST => $method,
-        CURLOPT_COOKIE => 'PHPSESSID=' . $sessionId,
+        CURLOPT_COOKIE => (defined('SESSION_NAME') ? SESSION_NAME : 'FIXITPRO_BACKUP_SESSID') . '=' . $sessionId,
         CURLOPT_HTTPHEADER => ['Content-Type: application/x-www-form-urlencoded'],
         CURLOPT_POSTFIELDS => $body,
         CURLOPT_TIMEOUT => 10,
@@ -48,6 +50,13 @@ try {
     $requestInsert->execute([$customerId]);
     $requestIds[] = (int)$pdo->lastInsertId();
 
+    if (!mkdir($sessionDir, 0700)) {
+        throw new RuntimeException('Could not create isolated account-admin session directory.');
+    }
+    $sessionDirCreated = true;
+    putenv('FIXITPRO_TEST_SESSION_DIR=' . $sessionDir);
+    session_name(defined('SESSION_NAME') ? SESSION_NAME : 'FIXITPRO_BACKUP_SESSID');
+    session_save_path($sessionDir);
     session_id($sessionId);
     session_start();
     $_SESSION['user_id'] = $adminId;
@@ -159,4 +168,14 @@ try {
         $_SESSION = [];
         session_destroy();
     }
+    if ($sessionDirCreated) {
+        $sessionFile = $sessionDir . DIRECTORY_SEPARATOR . 'sess_' . $sessionId;
+        if (is_file($sessionFile)) {
+            unlink($sessionFile);
+        }
+        if (is_dir($sessionDir)) {
+            rmdir($sessionDir);
+        }
+    }
+    putenv('FIXITPRO_TEST_SESSION_DIR');
 }

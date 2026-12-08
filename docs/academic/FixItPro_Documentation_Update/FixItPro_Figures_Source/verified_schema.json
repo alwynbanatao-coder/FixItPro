@@ -1,0 +1,2040 @@
+{
+    "database": "skilledworkers",
+    "tables": [
+        "account_deletion_requests",
+        "admin_audit_log",
+        "bookings",
+        "booking_arrival_requests",
+        "booking_cancellation_cases",
+        "booking_cancellation_events",
+        "booking_cancellation_policies",
+        "booking_notification_outbox",
+        "booking_payment_acknowledgments",
+        "booking_payment_events",
+        "booking_policy_acknowledgments",
+        "booking_status_history",
+        "categories",
+        "complaints",
+        "email_verifications",
+        "login_attempts",
+        "messages",
+        "notifications",
+        "password_resets",
+        "portfolio_images",
+        "reviews",
+        "review_reports",
+        "system_jobs",
+        "users",
+        "worker_certifications",
+        "worker_locations",
+        "worker_profiles",
+        "worker_schedule",
+        "worker_services",
+        "worker_unavailable_dates",
+        "worker_verifications"
+    ],
+    "columns": [
+        {
+            "TABLE_NAME": "account_deletion_requests",
+            "COLUMN_NAME": "id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "account_deletion_requests",
+            "COLUMN_NAME": "user_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "account_deletion_requests",
+            "COLUMN_NAME": "requested_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "account_deletion_requests",
+            "COLUMN_NAME": "status",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "account_deletion_requests",
+            "COLUMN_NAME": "resolved_by",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "account_deletion_requests",
+            "COLUMN_NAME": "resolved_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "account_deletion_requests",
+            "COLUMN_NAME": "resolution_note",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "admin_audit_log",
+            "COLUMN_NAME": "id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "admin_audit_log",
+            "COLUMN_NAME": "admin_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "admin_audit_log",
+            "COLUMN_NAME": "action",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "admin_audit_log",
+            "COLUMN_NAME": "target_type",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "admin_audit_log",
+            "COLUMN_NAME": "target_id",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "admin_audit_log",
+            "COLUMN_NAME": "reason",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "admin_audit_log",
+            "COLUMN_NAME": "before_state",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "admin_audit_log",
+            "COLUMN_NAME": "after_state",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "admin_audit_log",
+            "COLUMN_NAME": "created_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "customer_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "worker_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "category_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "title",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "scheduled_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "proposed_time",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "proposal_expires_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "pending_expires_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "travel_started_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "travel_started_at_ms",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "arrival_method",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "arrival_verified_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "arrival_lat",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "arrival_lng",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "arrival_accuracy_m",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "arrival_distance_m",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "address",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "lat",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "lng",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "destination_confirmed",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "status",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "cancelled_by",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "is_advance_booking",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "started_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "completed_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "proof_image",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "job_photo",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "notes",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "total_price",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "duration_hours",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "requires_admin_review",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "created_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "updated_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "hourly_rate_snapshot",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "minimum_billable_hours_snapshot",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "estimated_duration_hours",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "estimated_labor_cost",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "pricing_method",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "actual_duration_hours",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "request_key",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "request_fingerprint",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "cancellation_policy_version",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "proposed_policy_agreed_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_arrival_requests",
+            "COLUMN_NAME": "id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "booking_arrival_requests",
+            "COLUMN_NAME": "booking_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "booking_arrival_requests",
+            "COLUMN_NAME": "worker_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "booking_arrival_requests",
+            "COLUMN_NAME": "reason",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_arrival_requests",
+            "COLUMN_NAME": "gps_failure_details",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_arrival_requests",
+            "COLUMN_NAME": "status",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_arrival_requests",
+            "COLUMN_NAME": "resolved_by",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "booking_arrival_requests",
+            "COLUMN_NAME": "resolved_actor_role",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_arrival_requests",
+            "COLUMN_NAME": "resolution_reason",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_arrival_requests",
+            "COLUMN_NAME": "independent_evidence",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_arrival_requests",
+            "COLUMN_NAME": "requested_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_arrival_requests",
+            "COLUMN_NAME": "resolved_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_cases",
+            "COLUMN_NAME": "id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_cases",
+            "COLUMN_NAME": "booking_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_cases",
+            "COLUMN_NAME": "initiator_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_cases",
+            "COLUMN_NAME": "initiator_role",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_cases",
+            "COLUMN_NAME": "case_type",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_cases",
+            "COLUMN_NAME": "state",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_cases",
+            "COLUMN_NAME": "original_status",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_cases",
+            "COLUMN_NAME": "scheduled_snapshot",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_cases",
+            "COLUMN_NAME": "travel_snapshot",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_cases",
+            "COLUMN_NAME": "travel_session_snapshot_ms",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_cases",
+            "COLUMN_NAME": "arrival_snapshot",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_cases",
+            "COLUMN_NAME": "work_start_snapshot",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_cases",
+            "COLUMN_NAME": "reason",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_cases",
+            "COLUMN_NAME": "is_late",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_cases",
+            "COLUMN_NAME": "opened_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_cases",
+            "COLUMN_NAME": "reply_due_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_cases",
+            "COLUMN_NAME": "escalation_attempts",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_cases",
+            "COLUMN_NAME": "escalation_retry_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_cases",
+            "COLUMN_NAME": "closed_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_cases",
+            "COLUMN_NAME": "work_stopped_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_cases",
+            "COLUMN_NAME": "elapsed_seconds",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_cases",
+            "COLUMN_NAME": "reviewed_stop_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_cases",
+            "COLUMN_NAME": "reviewed_elapsed_seconds",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_cases",
+            "COLUMN_NAME": "resolution",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_cases",
+            "COLUMN_NAME": "complaint_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_cases",
+            "COLUMN_NAME": "active_booking_id",
+            "COLUMN_KEY": "UNI"
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_events",
+            "COLUMN_NAME": "id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_events",
+            "COLUMN_NAME": "case_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_events",
+            "COLUMN_NAME": "booking_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_events",
+            "COLUMN_NAME": "actor_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_events",
+            "COLUMN_NAME": "actor_role",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_events",
+            "COLUMN_NAME": "action",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_events",
+            "COLUMN_NAME": "request_key",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_events",
+            "COLUMN_NAME": "fingerprint",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_events",
+            "COLUMN_NAME": "result",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_events",
+            "COLUMN_NAME": "note",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_events",
+            "COLUMN_NAME": "cash_reported",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_events",
+            "COLUMN_NAME": "materials_reported",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_events",
+            "COLUMN_NAME": "occurred_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_policies",
+            "COLUMN_NAME": "version",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_policies",
+            "COLUMN_NAME": "summary",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_policies",
+            "COLUMN_NAME": "policy_text",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_policies",
+            "COLUMN_NAME": "text_sha256",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_policies",
+            "COLUMN_NAME": "published_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_notification_outbox",
+            "COLUMN_NAME": "id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "booking_notification_outbox",
+            "COLUMN_NAME": "recipient_id",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_notification_outbox",
+            "COLUMN_NAME": "title",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_notification_outbox",
+            "COLUMN_NAME": "message",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_notification_outbox",
+            "COLUMN_NAME": "type",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_notification_outbox",
+            "COLUMN_NAME": "dedupe_key",
+            "COLUMN_KEY": "UNI"
+        },
+        {
+            "TABLE_NAME": "booking_notification_outbox",
+            "COLUMN_NAME": "next_attempt_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_notification_outbox",
+            "COLUMN_NAME": "attempts",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_notification_outbox",
+            "COLUMN_NAME": "delivered_at",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "booking_notification_outbox",
+            "COLUMN_NAME": "last_error",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_notification_outbox",
+            "COLUMN_NAME": "created_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_payment_acknowledgments",
+            "COLUMN_NAME": "id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "booking_payment_acknowledgments",
+            "COLUMN_NAME": "booking_id",
+            "COLUMN_KEY": "UNI"
+        },
+        {
+            "TABLE_NAME": "booking_payment_acknowledgments",
+            "COLUMN_NAME": "worker_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "booking_payment_acknowledgments",
+            "COLUMN_NAME": "customer_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "booking_payment_acknowledgments",
+            "COLUMN_NAME": "status",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_payment_acknowledgments",
+            "COLUMN_NAME": "reported_amount",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_payment_acknowledgments",
+            "COLUMN_NAME": "confirmed_amount",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_payment_acknowledgments",
+            "COLUMN_NAME": "worker_note",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_payment_acknowledgments",
+            "COLUMN_NAME": "version",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_payment_acknowledgments",
+            "COLUMN_NAME": "worker_submitted_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_payment_acknowledgments",
+            "COLUMN_NAME": "customer_responded_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_payment_acknowledgments",
+            "COLUMN_NAME": "complaint_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "booking_payment_acknowledgments",
+            "COLUMN_NAME": "created_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_payment_acknowledgments",
+            "COLUMN_NAME": "updated_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_payment_events",
+            "COLUMN_NAME": "id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "booking_payment_events",
+            "COLUMN_NAME": "payment_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "booking_payment_events",
+            "COLUMN_NAME": "booking_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "booking_payment_events",
+            "COLUMN_NAME": "actor_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "booking_payment_events",
+            "COLUMN_NAME": "actor_role",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_payment_events",
+            "COLUMN_NAME": "event_type",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_payment_events",
+            "COLUMN_NAME": "previous_status",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_payment_events",
+            "COLUMN_NAME": "new_status",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_payment_events",
+            "COLUMN_NAME": "previous_amount",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_payment_events",
+            "COLUMN_NAME": "new_amount",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_payment_events",
+            "COLUMN_NAME": "record_version",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_payment_events",
+            "COLUMN_NAME": "note",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_payment_events",
+            "COLUMN_NAME": "created_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_policy_acknowledgments",
+            "COLUMN_NAME": "id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "booking_policy_acknowledgments",
+            "COLUMN_NAME": "user_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "booking_policy_acknowledgments",
+            "COLUMN_NAME": "actor_role",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_policy_acknowledgments",
+            "COLUMN_NAME": "booking_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "booking_policy_acknowledgments",
+            "COLUMN_NAME": "policy_version",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "booking_policy_acknowledgments",
+            "COLUMN_NAME": "text_sha256",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_policy_acknowledgments",
+            "COLUMN_NAME": "accepted_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_policy_acknowledgments",
+            "COLUMN_NAME": "customer_booking_id",
+            "COLUMN_KEY": "UNI"
+        },
+        {
+            "TABLE_NAME": "booking_policy_acknowledgments",
+            "COLUMN_NAME": "worker_user_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "booking_status_history",
+            "COLUMN_NAME": "id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "booking_status_history",
+            "COLUMN_NAME": "booking_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "booking_status_history",
+            "COLUMN_NAME": "from_status",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_status_history",
+            "COLUMN_NAME": "to_status",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_status_history",
+            "COLUMN_NAME": "changed_by",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "booking_status_history",
+            "COLUMN_NAME": "actor_role",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_status_history",
+            "COLUMN_NAME": "reason",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "booking_status_history",
+            "COLUMN_NAME": "created_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "categories",
+            "COLUMN_NAME": "id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "categories",
+            "COLUMN_NAME": "name",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "categories",
+            "COLUMN_NAME": "icon",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "categories",
+            "COLUMN_NAME": "description",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "categories",
+            "COLUMN_NAME": "is_active",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "categories",
+            "COLUMN_NAME": "created_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "categories",
+            "COLUMN_NAME": "suggested_min_rate",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "categories",
+            "COLUMN_NAME": "suggested_max_rate",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "complaints",
+            "COLUMN_NAME": "id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "complaints",
+            "COLUMN_NAME": "booking_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "complaints",
+            "COLUMN_NAME": "complainant_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "complaints",
+            "COLUMN_NAME": "against_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "complaints",
+            "COLUMN_NAME": "subject",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "complaints",
+            "COLUMN_NAME": "complaint_type",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "complaints",
+            "COLUMN_NAME": "dispute_scope",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "complaints",
+            "COLUMN_NAME": "payment_acknowledgment_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "complaints",
+            "COLUMN_NAME": "description",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "complaints",
+            "COLUMN_NAME": "evidence_file",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "complaints",
+            "COLUMN_NAME": "status",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "complaints",
+            "COLUMN_NAME": "admin_notes",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "complaints",
+            "COLUMN_NAME": "customer_reply",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "complaints",
+            "COLUMN_NAME": "customer_replied_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "complaints",
+            "COLUMN_NAME": "respondent_reply",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "complaints",
+            "COLUMN_NAME": "respondent_replied_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "complaints",
+            "COLUMN_NAME": "arrival_geofence_verified",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "complaints",
+            "COLUMN_NAME": "geofence_distance_m",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "complaints",
+            "COLUMN_NAME": "created_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "complaints",
+            "COLUMN_NAME": "updated_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "email_verifications",
+            "COLUMN_NAME": "id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "email_verifications",
+            "COLUMN_NAME": "user_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "email_verifications",
+            "COLUMN_NAME": "token_hash",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "email_verifications",
+            "COLUMN_NAME": "expires_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "email_verifications",
+            "COLUMN_NAME": "used",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "email_verifications",
+            "COLUMN_NAME": "created_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "login_attempts",
+            "COLUMN_NAME": "id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "login_attempts",
+            "COLUMN_NAME": "email",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "login_attempts",
+            "COLUMN_NAME": "ip_address",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "login_attempts",
+            "COLUMN_NAME": "success",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "login_attempts",
+            "COLUMN_NAME": "attempted_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "messages",
+            "COLUMN_NAME": "id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "messages",
+            "COLUMN_NAME": "booking_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "messages",
+            "COLUMN_NAME": "sender_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "messages",
+            "COLUMN_NAME": "receiver_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "messages",
+            "COLUMN_NAME": "message",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "messages",
+            "COLUMN_NAME": "created_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "notifications",
+            "COLUMN_NAME": "id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "notifications",
+            "COLUMN_NAME": "user_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "notifications",
+            "COLUMN_NAME": "title",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "notifications",
+            "COLUMN_NAME": "message",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "notifications",
+            "COLUMN_NAME": "type",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "notifications",
+            "COLUMN_NAME": "is_read",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "notifications",
+            "COLUMN_NAME": "created_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "notifications",
+            "COLUMN_NAME": "dedupe_key",
+            "COLUMN_KEY": "UNI"
+        },
+        {
+            "TABLE_NAME": "password_resets",
+            "COLUMN_NAME": "id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "password_resets",
+            "COLUMN_NAME": "user_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "password_resets",
+            "COLUMN_NAME": "token_hash",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "password_resets",
+            "COLUMN_NAME": "expires_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "password_resets",
+            "COLUMN_NAME": "used",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "password_resets",
+            "COLUMN_NAME": "created_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "portfolio_images",
+            "COLUMN_NAME": "id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "portfolio_images",
+            "COLUMN_NAME": "worker_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "portfolio_images",
+            "COLUMN_NAME": "file_path",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "portfolio_images",
+            "COLUMN_NAME": "caption",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "portfolio_images",
+            "COLUMN_NAME": "status",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "portfolio_images",
+            "COLUMN_NAME": "admin_notes",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "portfolio_images",
+            "COLUMN_NAME": "reviewed_by",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "portfolio_images",
+            "COLUMN_NAME": "reviewed_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "portfolio_images",
+            "COLUMN_NAME": "created_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "reviews",
+            "COLUMN_NAME": "id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "reviews",
+            "COLUMN_NAME": "booking_id",
+            "COLUMN_KEY": "UNI"
+        },
+        {
+            "TABLE_NAME": "reviews",
+            "COLUMN_NAME": "customer_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "reviews",
+            "COLUMN_NAME": "worker_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "reviews",
+            "COLUMN_NAME": "rating",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "reviews",
+            "COLUMN_NAME": "comment",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "reviews",
+            "COLUMN_NAME": "created_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "reviews",
+            "COLUMN_NAME": "punctuality_rating",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "reviews",
+            "COLUMN_NAME": "quality_rating",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "reviews",
+            "COLUMN_NAME": "communication_rating",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "reviews",
+            "COLUMN_NAME": "worker_reply",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "reviews",
+            "COLUMN_NAME": "worker_replied_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "reviews",
+            "COLUMN_NAME": "is_hidden",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "review_reports",
+            "COLUMN_NAME": "id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "review_reports",
+            "COLUMN_NAME": "review_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "review_reports",
+            "COLUMN_NAME": "reported_by",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "review_reports",
+            "COLUMN_NAME": "reason",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "review_reports",
+            "COLUMN_NAME": "status",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "review_reports",
+            "COLUMN_NAME": "created_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "system_jobs",
+            "COLUMN_NAME": "job_key",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "system_jobs",
+            "COLUMN_NAME": "last_run_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "system_jobs",
+            "COLUMN_NAME": "locked_until",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "system_jobs",
+            "COLUMN_NAME": "lock_token",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "system_jobs",
+            "COLUMN_NAME": "updated_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "users",
+            "COLUMN_NAME": "id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "users",
+            "COLUMN_NAME": "name",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "users",
+            "COLUMN_NAME": "email",
+            "COLUMN_KEY": "UNI"
+        },
+        {
+            "TABLE_NAME": "users",
+            "COLUMN_NAME": "password",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "users",
+            "COLUMN_NAME": "role",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "users",
+            "COLUMN_NAME": "avatar",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "users",
+            "COLUMN_NAME": "phone",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "users",
+            "COLUMN_NAME": "address",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "users",
+            "COLUMN_NAME": "is_active",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "users",
+            "COLUMN_NAME": "is_verified",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "users",
+            "COLUMN_NAME": "email_verified_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "users",
+            "COLUMN_NAME": "google_subject",
+            "COLUMN_KEY": "UNI"
+        },
+        {
+            "TABLE_NAME": "users",
+            "COLUMN_NAME": "booking_restricted_until",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "users",
+            "COLUMN_NAME": "created_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "users",
+            "COLUMN_NAME": "updated_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_certifications",
+            "COLUMN_NAME": "id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "worker_certifications",
+            "COLUMN_NAME": "worker_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "worker_certifications",
+            "COLUMN_NAME": "category_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "worker_certifications",
+            "COLUMN_NAME": "cert_name",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_certifications",
+            "COLUMN_NAME": "issuing_body",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_certifications",
+            "COLUMN_NAME": "file_path",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_certifications",
+            "COLUMN_NAME": "status",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_certifications",
+            "COLUMN_NAME": "admin_notes",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_certifications",
+            "COLUMN_NAME": "reviewed_by",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "worker_certifications",
+            "COLUMN_NAME": "reviewed_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_certifications",
+            "COLUMN_NAME": "created_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_locations",
+            "COLUMN_NAME": "worker_id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "worker_locations",
+            "COLUMN_NAME": "booking_id",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_locations",
+            "COLUMN_NAME": "lat",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_locations",
+            "COLUMN_NAME": "lng",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_locations",
+            "COLUMN_NAME": "accuracy_m",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_locations",
+            "COLUMN_NAME": "fix_timestamp_ms",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_locations",
+            "COLUMN_NAME": "updated_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_profiles",
+            "COLUMN_NAME": "id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "worker_profiles",
+            "COLUMN_NAME": "user_id",
+            "COLUMN_KEY": "UNI"
+        },
+        {
+            "TABLE_NAME": "worker_profiles",
+            "COLUMN_NAME": "id_document",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_profiles",
+            "COLUMN_NAME": "bio",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_profiles",
+            "COLUMN_NAME": "availability_note",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_profiles",
+            "COLUMN_NAME": "hourly_rate",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_profiles",
+            "COLUMN_NAME": "experience_years",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_profiles",
+            "COLUMN_NAME": "certifications",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_profiles",
+            "COLUMN_NAME": "service_radius_km",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_profiles",
+            "COLUMN_NAME": "is_available",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_profiles",
+            "COLUMN_NAME": "lat",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_profiles",
+            "COLUMN_NAME": "lng",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_profiles",
+            "COLUMN_NAME": "avg_rating",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_profiles",
+            "COLUMN_NAME": "total_jobs",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_profiles",
+            "COLUMN_NAME": "total_earnings",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_profiles",
+            "COLUMN_NAME": "accepts_advance_booking",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_profiles",
+            "COLUMN_NAME": "service_lat",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_profiles",
+            "COLUMN_NAME": "service_lng",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_profiles",
+            "COLUMN_NAME": "minimum_billable_hours",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_schedule",
+            "COLUMN_NAME": "worker_id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "worker_schedule",
+            "COLUMN_NAME": "weekday",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "worker_schedule",
+            "COLUMN_NAME": "is_working",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_schedule",
+            "COLUMN_NAME": "start_time",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_schedule",
+            "COLUMN_NAME": "end_time",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_services",
+            "COLUMN_NAME": "worker_id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "worker_services",
+            "COLUMN_NAME": "category_id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "worker_unavailable_dates",
+            "COLUMN_NAME": "worker_id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "worker_unavailable_dates",
+            "COLUMN_NAME": "unavailable_date",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "worker_unavailable_dates",
+            "COLUMN_NAME": "created_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_verifications",
+            "COLUMN_NAME": "id",
+            "COLUMN_KEY": "PRI"
+        },
+        {
+            "TABLE_NAME": "worker_verifications",
+            "COLUMN_NAME": "worker_id",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "worker_verifications",
+            "COLUMN_NAME": "document_type",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_verifications",
+            "COLUMN_NAME": "file_path",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_verifications",
+            "COLUMN_NAME": "status",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_verifications",
+            "COLUMN_NAME": "admin_notes",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_verifications",
+            "COLUMN_NAME": "reviewed_by",
+            "COLUMN_KEY": "MUL"
+        },
+        {
+            "TABLE_NAME": "worker_verifications",
+            "COLUMN_NAME": "reviewed_at",
+            "COLUMN_KEY": ""
+        },
+        {
+            "TABLE_NAME": "worker_verifications",
+            "COLUMN_NAME": "created_at",
+            "COLUMN_KEY": ""
+        }
+    ],
+    "foreign_keys": [
+        {
+            "TABLE_NAME": "account_deletion_requests",
+            "COLUMN_NAME": "resolved_by",
+            "REFERENCED_TABLE_NAME": "users",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "account_deletion_requests",
+            "COLUMN_NAME": "user_id",
+            "REFERENCED_TABLE_NAME": "users",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "admin_audit_log",
+            "COLUMN_NAME": "admin_id",
+            "REFERENCED_TABLE_NAME": "users",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "cancellation_policy_version",
+            "REFERENCED_TABLE_NAME": "booking_cancellation_policies",
+            "REFERENCED_COLUMN_NAME": "version"
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "category_id",
+            "REFERENCED_TABLE_NAME": "categories",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "customer_id",
+            "REFERENCED_TABLE_NAME": "users",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "bookings",
+            "COLUMN_NAME": "worker_id",
+            "REFERENCED_TABLE_NAME": "users",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "booking_arrival_requests",
+            "COLUMN_NAME": "booking_id",
+            "REFERENCED_TABLE_NAME": "bookings",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "booking_arrival_requests",
+            "COLUMN_NAME": "resolved_by",
+            "REFERENCED_TABLE_NAME": "users",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "booking_arrival_requests",
+            "COLUMN_NAME": "worker_id",
+            "REFERENCED_TABLE_NAME": "users",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_cases",
+            "COLUMN_NAME": "booking_id",
+            "REFERENCED_TABLE_NAME": "bookings",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_cases",
+            "COLUMN_NAME": "complaint_id",
+            "REFERENCED_TABLE_NAME": "complaints",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_cases",
+            "COLUMN_NAME": "initiator_id",
+            "REFERENCED_TABLE_NAME": "users",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_events",
+            "COLUMN_NAME": "actor_id",
+            "REFERENCED_TABLE_NAME": "users",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_events",
+            "COLUMN_NAME": "booking_id",
+            "REFERENCED_TABLE_NAME": "bookings",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "booking_cancellation_events",
+            "COLUMN_NAME": "case_id",
+            "REFERENCED_TABLE_NAME": "booking_cancellation_cases",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "booking_payment_acknowledgments",
+            "COLUMN_NAME": "booking_id",
+            "REFERENCED_TABLE_NAME": "bookings",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "booking_payment_acknowledgments",
+            "COLUMN_NAME": "complaint_id",
+            "REFERENCED_TABLE_NAME": "complaints",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "booking_payment_acknowledgments",
+            "COLUMN_NAME": "customer_id",
+            "REFERENCED_TABLE_NAME": "users",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "booking_payment_acknowledgments",
+            "COLUMN_NAME": "worker_id",
+            "REFERENCED_TABLE_NAME": "users",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "booking_payment_events",
+            "COLUMN_NAME": "actor_id",
+            "REFERENCED_TABLE_NAME": "users",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "booking_payment_events",
+            "COLUMN_NAME": "booking_id",
+            "REFERENCED_TABLE_NAME": "bookings",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "booking_payment_events",
+            "COLUMN_NAME": "payment_id",
+            "REFERENCED_TABLE_NAME": "booking_payment_acknowledgments",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "booking_policy_acknowledgments",
+            "COLUMN_NAME": "booking_id",
+            "REFERENCED_TABLE_NAME": "bookings",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "booking_policy_acknowledgments",
+            "COLUMN_NAME": "policy_version",
+            "REFERENCED_TABLE_NAME": "booking_cancellation_policies",
+            "REFERENCED_COLUMN_NAME": "version"
+        },
+        {
+            "TABLE_NAME": "booking_policy_acknowledgments",
+            "COLUMN_NAME": "user_id",
+            "REFERENCED_TABLE_NAME": "users",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "booking_status_history",
+            "COLUMN_NAME": "booking_id",
+            "REFERENCED_TABLE_NAME": "bookings",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "booking_status_history",
+            "COLUMN_NAME": "changed_by",
+            "REFERENCED_TABLE_NAME": "users",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "complaints",
+            "COLUMN_NAME": "against_id",
+            "REFERENCED_TABLE_NAME": "users",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "complaints",
+            "COLUMN_NAME": "booking_id",
+            "REFERENCED_TABLE_NAME": "bookings",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "complaints",
+            "COLUMN_NAME": "complainant_id",
+            "REFERENCED_TABLE_NAME": "users",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "email_verifications",
+            "COLUMN_NAME": "user_id",
+            "REFERENCED_TABLE_NAME": "users",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "messages",
+            "COLUMN_NAME": "booking_id",
+            "REFERENCED_TABLE_NAME": "bookings",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "messages",
+            "COLUMN_NAME": "receiver_id",
+            "REFERENCED_TABLE_NAME": "users",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "messages",
+            "COLUMN_NAME": "sender_id",
+            "REFERENCED_TABLE_NAME": "users",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "notifications",
+            "COLUMN_NAME": "user_id",
+            "REFERENCED_TABLE_NAME": "users",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "password_resets",
+            "COLUMN_NAME": "user_id",
+            "REFERENCED_TABLE_NAME": "users",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "portfolio_images",
+            "COLUMN_NAME": "reviewed_by",
+            "REFERENCED_TABLE_NAME": "users",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "portfolio_images",
+            "COLUMN_NAME": "worker_id",
+            "REFERENCED_TABLE_NAME": "worker_profiles",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "reviews",
+            "COLUMN_NAME": "booking_id",
+            "REFERENCED_TABLE_NAME": "bookings",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "reviews",
+            "COLUMN_NAME": "customer_id",
+            "REFERENCED_TABLE_NAME": "users",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "reviews",
+            "COLUMN_NAME": "worker_id",
+            "REFERENCED_TABLE_NAME": "users",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "review_reports",
+            "COLUMN_NAME": "reported_by",
+            "REFERENCED_TABLE_NAME": "users",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "review_reports",
+            "COLUMN_NAME": "review_id",
+            "REFERENCED_TABLE_NAME": "reviews",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "worker_certifications",
+            "COLUMN_NAME": "category_id",
+            "REFERENCED_TABLE_NAME": "categories",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "worker_certifications",
+            "COLUMN_NAME": "reviewed_by",
+            "REFERENCED_TABLE_NAME": "users",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "worker_certifications",
+            "COLUMN_NAME": "worker_id",
+            "REFERENCED_TABLE_NAME": "worker_profiles",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "worker_locations",
+            "COLUMN_NAME": "worker_id",
+            "REFERENCED_TABLE_NAME": "users",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "worker_profiles",
+            "COLUMN_NAME": "user_id",
+            "REFERENCED_TABLE_NAME": "users",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "worker_schedule",
+            "COLUMN_NAME": "worker_id",
+            "REFERENCED_TABLE_NAME": "worker_profiles",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "worker_services",
+            "COLUMN_NAME": "category_id",
+            "REFERENCED_TABLE_NAME": "categories",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "worker_services",
+            "COLUMN_NAME": "worker_id",
+            "REFERENCED_TABLE_NAME": "worker_profiles",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "worker_unavailable_dates",
+            "COLUMN_NAME": "worker_id",
+            "REFERENCED_TABLE_NAME": "worker_profiles",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "worker_verifications",
+            "COLUMN_NAME": "reviewed_by",
+            "REFERENCED_TABLE_NAME": "users",
+            "REFERENCED_COLUMN_NAME": "id"
+        },
+        {
+            "TABLE_NAME": "worker_verifications",
+            "COLUMN_NAME": "worker_id",
+            "REFERENCED_TABLE_NAME": "worker_profiles",
+            "REFERENCED_COLUMN_NAME": "id"
+        }
+    ]
+}

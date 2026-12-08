@@ -92,17 +92,15 @@ module.exports = async function lifecycle37(page, cfg) {
       await worker.locator('#btnStartTravel').click();await confirm(worker);await worker.locator('#arrivalGpsForm').waitFor();
       await worker.locator('#manualArrivalDetails summary').click();
       const form=worker.locator('form:has(input[name="action"][value="request_manual_arrival"])');
-      await form.locator('[name=reason]').fill('Synthetic request for independent administrator arrival review.');
+      await form.locator('[name=reason]').fill('Synthetic request for customer arrival confirmation.');
       await form.locator('[name=gps_failure_details]').fill('Synthetic GPS permission denied at the confirmed service destination.');
       await form.getByRole('button').click();await confirm(worker);await worker.locator('#arrivalPending').waitFor();
-      step='administrator independent arrival';await admin.goto(base+'/admin/bookings.php?q=Lifecycle');
-      const approval=admin.locator('form:has(input[name="action"][value="approve_manual_arrival"])').filter({has:admin.locator('input[name="id"][value="'+id+'"]')});
-      await approval.locator('[name=resolution_reason]').fill('Synthetic customer unavailable; administrator independently contacted site representative.');
-      await approval.locator('[name=independent_evidence]').fill('Synthetic independent site representative confirmed worker is physically present.');
-      await shot(admin,'admin-arrival-review', 'form:has(input[value="approve_manual_arrival"]):has(input[name="id"][value="'+id+'"])');
-      await approval.getByRole('button').click();await confirm(admin);
+      step='customer manual arrival';await customer.goto(base+'/customer/tracking.php?id='+id);
+      const approval=customer.locator('form:has(input[name="action"][value="approve_manual_arrival"])');
+      await shot(customer,'customer-arrival-review', 'form:has(input[value="approve_manual_arrival"])');
+      await approval.getByRole('button').click();await confirm(customer);
       await worker.reload();await worker.getByRole('button',{name:'Start Work',exact:true}).waitFor();
-      await shot(worker,'admin-arrival-approved','#activeJobHandoffSection');
+      await shot(worker,'customer-arrival-approved','#activeJobHandoffSection');
       return {stage:cfg.stage,screenshots,errors,failed,observed};
     }
     if(cfg.stage==='booking') {
@@ -119,7 +117,7 @@ module.exports = async function lifecycle37(page, cfg) {
       await customer.locator('[onclick="confirmPreselectedWorker()"]').click();
       await customer.locator('#btnGoToStep3').click();
       await customer.getByText('Job Description Required',{exact:true}).waitFor();
-      await customer.locator('#inputJobDescription').fill('Synthetic lifecycle repair and regression work');
+      await customer.locator('#inputJobDescription').fill('Synthetic lifecycle repair and regression work to fix leaking water pipes under the kitchen sink');
       await customer.locator('#inputStreet').fill('Synthetic Test Street');
       await customer.locator('#inputBarangay').selectOption('Barangay 1');
       const terms=await customer.locator('#step2Pane').innerText();

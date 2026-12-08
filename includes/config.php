@@ -5,6 +5,25 @@
 
 define('BASE_PATH', dirname(__DIR__));
 
+// Sensitive uploads are stored outside the public htdocs document root.
+// Local deployments may override this in config.local.php before this file is loaded.
+if (!defined('PRIVATE_STORAGE_PATH')) {
+    define('PRIVATE_STORAGE_PATH', rtrim(dirname(dirname(BASE_PATH)), '/\\') . DIRECTORY_SEPARATOR . 'fixitpro_private_storage');
+}
+foreach (['verifications', 'resumes'] as $privateUploadDirectory) {
+    $privateUploadRoot = PRIVATE_STORAGE_PATH . DIRECTORY_SEPARATOR . $privateUploadDirectory;
+    if (!is_dir($privateUploadRoot)
+        && !@mkdir($privateUploadRoot, 0700, true)
+        && !is_dir($privateUploadRoot)) {
+        if (PHP_SAPI === 'cli') {
+            throw new RuntimeException('Private document storage is unavailable.');
+        }
+        http_response_code(500);
+        die('Configuration Error: Private document storage is unavailable.');
+    }
+    @chmod($privateUploadRoot, 0700);
+}
+
 // Timezone — Philippines Standard Time (UTC+8)
 date_default_timezone_set('Asia/Manila');
 
@@ -14,16 +33,56 @@ if (file_exists($localConfig)) {
     require_once $localConfig;
 }
 
-if (!defined('BASE_URL')) define('BASE_URL', '/Skilledworkers2');
+if (!defined('BASE_URL')) {
+    $envBaseUrl = getenv('BASE_URL');
+    if (is_string($envBaseUrl) && $envBaseUrl !== '') {
+        define('BASE_URL', $envBaseUrl);
+    }
+}
 if (!defined('APP_ENV')) define('APP_ENV', 'production');
+if (!defined('BASE_URL')) {
+    http_response_code(500);
+    die('Configuration Error: BASE_URL is not configured.');
+}
 require_once __DIR__ . '/app_url.php';
 
-// Database Configuration
+// Database Configuration — fail closed if missing or targeting an unauthorized schema.
+if (!defined('AUTHORIZED_DATABASES')) {
+    define('AUTHORIZED_DATABASES', [
+        'skilledworker_backupdb',
+        'skilledworker_backupdb_test',
+    ]);
+}
 if (!defined('DB_HOST')) define('DB_HOST', '127.0.0.1');
-if (!defined('DB_NAME')) define('DB_NAME', getenv('DB_NAME') ?: 'skilledworkers');
+if (!defined('DB_NAME')) {
+    $envDbName = getenv('DB_NAME');
+    if (is_string($envDbName) && trim($envDbName) !== '') {
+        define('DB_NAME', trim($envDbName));
+    }
+}
 if (!defined('DB_USER')) define('DB_USER', 'root');
 if (!defined('DB_PASS')) define('DB_PASS', '');
 if (!defined('DB_PORT')) define('DB_PORT', getenv('DB_PORT') ? (int)getenv('DB_PORT') : 3307);
+if (!defined('SESSION_NAME')) define('SESSION_NAME', 'FIXITPRO_BACKUP_SESSID');
+
+$isAuthorizedSchema = defined('DB_NAME')
+    && is_string(DB_NAME)
+    && DB_NAME !== ''
+    && in_array(DB_NAME, AUTHORIZED_DATABASES, true);
+if (!$isAuthorizedSchema) {
+    if (PHP_SAPI === 'cli') {
+        throw new RuntimeException('Database configuration is missing or targets an unauthorized schema.');
+    }
+    http_response_code(500);
+    die('<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Config Error</title></head>'
+        . '<body style="font-family:sans-serif;padding:2rem;">'
+        . '<h2 style="color:#ef4444;">Configuration Error</h2>'
+        . '<p>Database configuration is missing or targets an unauthorized schema.</p>'
+        . '</body></html>');
+}
+// Apache receives this from .htaccess; use the same active setting for CLI maintenance.
+// An explicit 0 still disables the feature for legacy and pre-migration environments.
+if (getenv('FIXITPRO_MULTIPLE_BOOKING_OFFERS') === false) putenv('FIXITPRO_MULTIPLE_BOOKING_OFFERS=1');
 
 // Site Info
 define('SITE_NAME', 'FixItPro');
@@ -35,9 +94,11 @@ define('BACOLOD_LAT', 10.6765);
 define('BACOLOD_LNG', 122.9509);
 define('BACOLOD_SERVICE_AREA_NAME', 'Bacolod City, Negros Occidental');
 
-// Nominatim Reverse Geocoding Configuration (per OpenStreetMap usage policy)
-if (!defined('NOMINATIM_EMAIL'))   define('NOMINATIM_EMAIL', '');
-if (!defined('NOMINATIM_REFERER')) define('NOMINATIM_REFERER', '');
+// Reverse geocoding is opt-in and must use a private/self-hosted provider.
+if (!defined('PRIVATE_REVERSE_GEOCODER_URL')) {
+    $privateReverseGeocoderUrl = getenv('FIXITPRO_PRIVATE_REVERSE_GEOCODER_URL');
+    define('PRIVATE_REVERSE_GEOCODER_URL', is_string($privateReverseGeocoderUrl) ? trim($privateReverseGeocoderUrl) : '');
+}
 
 // Decision Support System (DSS) Multi-Criteria Weights & Bayesian Parameters
 if (!defined('DSS_WEIGHT_RATING'))       define('DSS_WEIGHT_RATING', 0.40);
@@ -120,18 +181,23 @@ define('ARRIVAL_RADIUS_KM', SHARED_GEOFENCE_RADIUS_METERS / 1000.0); // 0.10 km 
 define('MAX_ARRIVAL_ACCURACY_METERS', 50.0); // Reject arrival fixes with accuracy over 50 meters
 define('LOCATION_POLL_INTERVAL', 10); // seconds
 
-// Booking Timing & Billing Policies
-define('MAX_BILLABLE_HOURS_PER_JOB', 8.0); // Capped at max 8 billable hours per job unless confirmed by admin
-define('OVERTIME_REVIEW_THRESHOLD_HOURS', 12.0); // Jobs in progress > 12h require admin confirmation instead of auto-billing
+// Booking timing policies
 define('CUSTOMER_DISPUTE_RESTRICTION_DAYS', 30); // 30-day booking restriction upon 3 upheld complaints
 
 // Scheduling & Availability Policies
 if (!defined('BOOKING_ESTIMATED_DURATION_MINUTES')) define('BOOKING_ESTIMATED_DURATION_MINUTES', 120); // 2 hours
 if (!defined('BOOKING_TRAVEL_BUFFER_MINUTES'))       define('BOOKING_TRAVEL_BUFFER_MINUTES', 0);        // Configured travel buffer
-if (!defined('BOOKING_MAX_HORIZON_DAYS'))            define('BOOKING_MAX_HORIZON_DAYS', 30);            // 30 calendar days
+if (!defined('BOOKING_MAX_HORIZON_DAYS'))            define('BOOKING_MAX_HORIZON_DAYS', 0);            // 0 = no max advance booking horizon
 if (!defined('BOOKING_MIN_LEAD_HOURS'))              define('BOOKING_MIN_LEAD_HOURS', 1);               // 1 hour lead time for same-day
-if (!defined('BOOKING_REQUEST_EXPIRY_HOURS'))        define('BOOKING_REQUEST_EXPIRY_HOURS', 24);        // Pending request expiry
+if (!defined('BOOKING_REQUEST_EXPIRY_HOURS'))        define('BOOKING_REQUEST_EXPIRY_HOURS', 24);        // Stored upper bound; the response SLA can expire requests earlier
 if (!defined('BOOKING_PROPOSAL_EXPIRY_HOURS'))       define('BOOKING_PROPOSAL_EXPIRY_HOURS', 24);       // Proposal expiry
+
+// Unified specific-service quotation booking cutover (disabled by default; enable explicitly in config.local.php after owner approval)
+if (!defined('SPECIFIC_QUOTE_CUTOVER_ENABLED'))    define('SPECIFIC_QUOTE_CUTOVER_ENABLED', false);
+// Phase 5D scheduled reminder & review-publication automation (CLI-only, disabled by default)
+if (!defined('PHASE5D_AUTOMATION_ENABLED'))        define('PHASE5D_AUTOMATION_ENABLED', false);
+// Isolated capstone demonstration TESDA NC II+ eligibility for services 22-28 (disabled by default; isolated test DB only)
+if (!defined('CAPSTONE_DEMO_TESDA_ELIGIBILITY_ENABLED')) define('CAPSTONE_DEMO_TESDA_ELIGIBILITY_ENABLED', false);
 
 // Pagination
 define('ITEMS_PER_PAGE', 15);

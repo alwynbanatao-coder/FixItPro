@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900">
+<rect width="1600" height="900" fill="white"/>
+<text x="55" y="61" text-anchor="start" font-family="Arial" font-size="31" font-weight="700" fill="#203247">Deployment architecture</text>
+<line x1="55" y1="82" x2="1545" y2="82" stroke="#A9BBC9" stroke-width="2"/>
+<text x="55" y="107" text-anchor="start" font-family="Arial" font-size="16" font-weight="400" fill="#536A7E">Local development and verification environment</text>
+<rect x="100" y="220" width="345" height="360" rx="14" fill="#EAF3F8" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="118" y="258" text-anchor="start" font-family="Arial" font-size="24" font-weight="700" fill="#255C83">Browser clients</text>
+<text x="118" y="296" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Customer phone / PC</text>
+<text x="118" y="325" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Worker phone / PC</text>
+<text x="118" y="354" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Administrator PC</text>
+<rect x="620" y="175" width="425" height="450" rx="14" fill="#E8F3F0" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="638" y="213" text-anchor="start" font-family="Arial" font-size="24" font-weight="700" fill="#255C83">Local XAMPP host</text>
+<text x="638" y="251" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Apache web server</text>
+<text x="638" y="280" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">PHP application and APIs</text>
+<text x="638" y="309" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Configuration / environment</text>
+<text x="638" y="338" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Private document storage</text>
+<rect x="1210" y="270" width="310" height="260" rx="14" fill="#EAF3F8" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="1228" y="308" text-anchor="start" font-family="Arial" font-size="24" font-weight="700" fill="#255C83">MariaDB</text>
+<text x="1228" y="346" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">skilledworkers</text>
+<text x="1228" y="375" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Port 3307</text>
+<line x1="445" y1="400" x2="620" y2="400" stroke="#255C83" stroke-width="2"/>
+<polygon points="620.0,400.0 609.5,405.8 609.5,394.2" fill="#255C83"/>
+<text x="532.5" y="396.0" text-anchor="middle" font-family="Arial" font-size="16" font-weight="400" fill="#536A7E">HTTP</text>
+<line x1="1045" y1="400" x2="1210" y2="400" stroke="#255C83" stroke-width="2"/>
+<polygon points="1210.0,400.0 1199.5,405.8 1199.5,394.2" fill="#255C83"/>
+<text x="1127.5" y="396.0" text-anchor="middle" font-family="Arial" font-size="16" font-weight="400" fill="#536A7E">SQL</text>
+<text x="145" y="760" text-anchor="start" font-family="Arial" font-size="20" font-weight="400" fill="#536A7E">Production host, TLS configuration and provider delivery require separate deployment verification.</text>
+</svg>

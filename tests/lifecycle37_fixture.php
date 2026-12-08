@@ -77,7 +77,7 @@ if ($action === 'verify') {
     if(isset($f['alternates'])) {
         $byId=array_column($result,null,'id');
         foreach(['decline'=>'declined','cancel'=>'cancelled','expire'=>'cancelled','reschedule'=>'accepted','manual'=>'arrived']as$key=>$status)$check(($byId[$f['alternates'][$key]]['status']??null)===$status,'alternate '.$key.' persisted expected state');
-        $manual=$byId[$f['alternates']['manual']];$events=array_filter($manual['history'],fn($h)=>$h['to_status']==='arrived'&&$h['actor_role']==='admin');$check(count($events)===1,'independent administrator approval recorded once');
+        $manual=$byId[$f['alternates']['manual']];$events=array_filter($manual['history'],fn($h)=>$h['to_status']==='arrived'&&$h['actor_role']==='customer');$check(count($events)===1,'customer approval recorded once');
     }
     echo "All $checks read-only browser/database consistency checks passed.\n";exit;
 }

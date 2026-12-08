@@ -2,7 +2,9 @@
 require_once __DIR__ . '/auth.php';
 $role = getCurrentUser()['role'] ?? null;
 ?>
-<?php if ($role): ?>
+<?php if (((!empty($trackingModal) || !empty($reviewModal)) && $role === ROLE_CUSTOMER) || (!empty($embeddedChat))): ?>
+    </main><!-- /.tracking-embedded-content -->
+<?php elseif ($role): ?>
     </main><!-- /.dashboard-main -->
 </div><!-- /.dashboard-wrapper -->
 
@@ -14,6 +16,7 @@ $isWorker = ($role === ROLE_WORKER);
 $isAdmin = ($role === ROLE_ADMIN);
 
 $isCustomerHistoryActive = str_ends_with($currentScript, 'history.php')
+  || str_ends_with($currentScript, 'quotation_requests.php')
   || str_ends_with($currentScript, 'tracking.php')
   || str_ends_with($currentScript, 'reviews.php');
 
@@ -21,8 +24,16 @@ $isWorkerHomeActive = str_ends_with($currentScript, 'dashboard.php');
 $isWorkerReportsActive = str_ends_with($currentScript, 'reports.php')
   || str_ends_with($currentScript, 'reviews.php');
 
-$isAdminBookingsActive = str_ends_with($currentScript, 'bookings.php')
-  || str_ends_with($currentScript, 'complaints.php');
+$isAdminBookingsActive = str_ends_with($currentScript, 'bookings.php');
+$isAdminReviewActive = in_array(basename($currentScript), ['verifications.php','complaints.php','accountability.php','account_deletion_requests.php','portfolio.php','reviews.php'], true);
+$isChatNavActive = str_ends_with($currentScript, 'chat.php');
+$mobileChatUnread = 0;
+if (($isCustomer || $isWorker) && !empty($_SESSION['user_id'])) {
+  require_once __DIR__ . '/messaging.php';
+  $footerPdo = isset($pdo) && $pdo instanceof PDO ? $pdo : getDB();
+  $mobileChatUnread = getUnreadChatMessageCount($footerPdo, (int)$_SESSION['user_id']);
+}
+$mobileChatBadge = '<span class="mobile-bottom-badge" data-chat-unread-badge' . ($mobileChatUnread > 0 ? '' : ' hidden') . '>' . ($mobileChatUnread > 99 ? '99+' : (string)$mobileChatUnread) . '</span>';
 ?>
 <nav class="mobile-bottom-nav" aria-label="Mobile navigation">
   <?php if ($isCustomer): ?>
@@ -34,22 +45,34 @@ $isAdminBookingsActive = str_ends_with($currentScript, 'bookings.php')
       <span class="mobile-bottom-icon"><?= svgIcon('clipboard', 20) ?></span>
       <span>Bookings</span>
     </a>
-    <a href="<?= BASE_URL ?>/customer/book.php" class="mobile-bottom-item primary-cta <?= str_ends_with($currentScript, 'book.php') ? 'active' : '' ?>" <?= str_ends_with($currentScript, 'book.php') ? 'aria-current="page"' : '' ?>>
+    <?php $footerSpecificQuote = isset($pdo) && BookingPricing::specificQuoteEnabled($pdo); ?>
+    <?php $isBookNavActive = $footerSpecificQuote ? str_ends_with($currentScript, 'discover.php') : str_ends_with($currentScript, 'book.php'); ?>
+    <a href="<?= BASE_URL ?>/customer/<?= $footerSpecificQuote ? 'discover.php' : 'book.php' ?>" class="mobile-bottom-item <?= $isBookNavActive ? 'active' : '' ?>" <?= $isBookNavActive ? 'aria-current="page"' : '' ?>>
       <span class="mobile-bottom-icon"><?= svgIcon('plus', 20) ?></span>
-      <span>Book Now</span>
+      <span>Book</span>
     </a>
-    <button type="button" class="mobile-bottom-item" id="mobileMenuBtn" aria-label="Open menu drawer">
-      <span class="mobile-bottom-icon">
-        <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-          <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>
-        </svg>
-      </span>
-      <span>Menu</span>
-    </button>
+    <a href="<?= BASE_URL ?>/chat.php" class="mobile-bottom-item <?= $isChatNavActive ? 'active' : '' ?>" <?= $isChatNavActive ? 'aria-current="page"' : '' ?> aria-label="<?= $mobileChatUnread > 0 ? 'Chat (' . $mobileChatUnread . ' unread)' : 'Chat' ?>">
+      <span class="mobile-bottom-icon"><?= svgIcon('message', 20) ?><?= $mobileChatBadge ?></span>
+      <span>Chat</span>
+    </a>
+    <a href="<?= BASE_URL ?>/customer/profile.php" class="mobile-bottom-item <?= str_ends_with($currentScript, 'profile.php') ? 'active' : '' ?>">
+      <span class="mobile-bottom-icon"><?= svgIcon('user', 20) ?></span><span>Account</span>
+    </a>
   <?php elseif ($isWorker): ?>
+    <?php $footerWorkerQuotes = isset($pdo) && BookingPricing::specificQuoteEnabled($pdo); ?>
     <a href="<?= BASE_URL ?>/worker/dashboard.php" class="mobile-bottom-item <?= $isWorkerHomeActive ? 'active' : '' ?>" <?= str_ends_with($currentScript, 'dashboard.php') ? 'aria-current="page"' : '' ?>>
       <span class="mobile-bottom-icon"><?= svgIcon('home', 20) ?></span>
       <span>Home</span>
+    </a>
+    <?php if ($footerWorkerQuotes): ?>
+    <a href="<?= BASE_URL ?>/quotation_requests.php" class="mobile-bottom-item <?= str_ends_with($currentScript, 'quotation_requests.php') ? 'active' : '' ?>" <?= str_ends_with($currentScript, 'quotation_requests.php') ? 'aria-current="page"' : '' ?>>
+      <span class="mobile-bottom-icon"><?= svgIcon('document', 20) ?></span>
+      <span>Requests</span>
+    </a>
+    <?php endif; ?>
+    <a href="<?= BASE_URL ?>/chat.php" class="mobile-bottom-item <?= $isChatNavActive ? 'active' : '' ?>" <?= $isChatNavActive ? 'aria-current="page"' : '' ?> aria-label="<?= $mobileChatUnread > 0 ? 'Chat (' . $mobileChatUnread . ' unread)' : 'Chat' ?>">
+      <span class="mobile-bottom-icon"><?= svgIcon('message', 20) ?><?= $mobileChatBadge ?></span>
+      <span>Chat</span>
     </a>
     <a href="<?= BASE_URL ?>/worker/calendar.php" class="mobile-bottom-item <?= str_ends_with($currentScript, 'calendar.php') ? 'active' : '' ?>" <?= str_ends_with($currentScript, 'calendar.php') ? 'aria-current="page"' : '' ?>>
       <span class="mobile-bottom-icon"><?= svgIcon('calendar', 20) ?></span>
@@ -59,18 +82,17 @@ $isAdminBookingsActive = str_ends_with($currentScript, 'bookings.php')
       <span class="mobile-bottom-icon"><?= svgIcon('chart', 20) ?></span>
       <span>Reports</span>
     </a>
-    <button type="button" class="mobile-bottom-item" id="mobileMenuBtn" aria-label="Open menu drawer">
-      <span class="mobile-bottom-icon">
-        <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-          <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>
-        </svg>
-      </span>
-      <span>Menu</span>
-    </button>
+    <a href="<?= BASE_URL ?>/worker/profile.php" class="mobile-bottom-item <?= str_ends_with($currentScript, 'profile.php') ? 'active' : '' ?>" <?= str_ends_with($currentScript, 'profile.php') ? 'aria-current="page"' : '' ?>>
+      <span class="mobile-bottom-icon"><?= svgIcon('user', 20) ?></span>
+      <span>Account</span>
+    </a>
   <?php elseif ($isAdmin): ?>
     <a href="<?= BASE_URL ?>/admin/dashboard.php" class="mobile-bottom-item <?= str_ends_with($currentScript, 'dashboard.php') ? 'active' : '' ?>" <?= str_ends_with($currentScript, 'dashboard.php') ? 'aria-current="page"' : '' ?>>
       <span class="mobile-bottom-icon"><?= svgIcon('chart', 20) ?></span>
-      <span>Dashboard</span>
+      <span>Overview</span>
+    </a>
+    <a href="<?= BASE_URL ?>/admin/verifications.php" class="mobile-bottom-item <?= $isAdminReviewActive ? 'active' : '' ?>" <?= str_ends_with($currentScript, 'verifications.php') ? 'aria-current="page"' : '' ?>>
+      <span class="mobile-bottom-icon"><?= svgIcon('shield', 20) ?></span><span>Review</span>
     </a>
     <a href="<?= BASE_URL ?>/admin/bookings.php" class="mobile-bottom-item <?= $isAdminBookingsActive ? 'active' : '' ?>" <?= str_ends_with($currentScript, 'bookings.php') ? 'aria-current="page"' : '' ?>>
       <span class="mobile-bottom-icon"><?= svgIcon('clipboard', 20) ?></span>
@@ -78,7 +100,7 @@ $isAdminBookingsActive = str_ends_with($currentScript, 'bookings.php')
     </a>
     <a href="<?= BASE_URL ?>/admin/users.php" class="mobile-bottom-item <?= str_ends_with($currentScript, 'users.php') ? 'active' : '' ?>" <?= str_ends_with($currentScript, 'users.php') ? 'aria-current="page"' : '' ?>>
       <span class="mobile-bottom-icon"><?= svgIcon('users', 20) ?></span>
-      <span>Users</span>
+      <span>People</span>
     </a>
     <button type="button" class="mobile-bottom-item" id="mobileMenuBtn" aria-label="Open menu drawer">
       <span class="mobile-bottom-icon">
@@ -96,18 +118,15 @@ $isAdminBookingsActive = str_ends_with($currentScript, 'bookings.php')
     <div class="footer-container">
         <div class="footer-brand">
             <a href="<?= BASE_URL ?>/" class="nav-logo">
-                <img src="<?= BASE_URL ?>/assets/uploads/FixitProLogo-removebg-preview.png" alt="FixItPro" style="height: 56px; width: auto; object-fit: contain;">
+                <img class="brand-logo-original" src="<?= BASE_URL ?>/assets/uploads/FixitProLogo-removebg-preview.png" alt="FixItPro">
             </a>
-            <p>Connecting verified skilled workers with homeowners across Bacolod City.</p>
+            <p>Connecting customers with qualified local workers through transparent and convenient home-service booking in Bacolod City.</p>
         </div>
         <div class="footer-links">
             <div class="footer-col">
                 <h4>Services</h4>
                 <ul>
-                    <li><a href="<?= BASE_URL ?>/customer/book.php">Plumbing</a></li>
-                    <li><a href="<?= BASE_URL ?>/customer/book.php">Electrical</a></li>
-                    <li><a href="<?= BASE_URL ?>/customer/book.php">Appliance Repair</a></li>
-                    <li><a href="<?= BASE_URL ?>/customer/book.php">Carpentry & Works</a></li>
+                    <li><a href="<?= BASE_URL ?>/#services">Explore services</a></li>
                 </ul>
             </div>
             <div class="footer-col">
@@ -124,7 +143,7 @@ $isAdminBookingsActive = str_ends_with($currentScript, 'bookings.php')
                 <ul>
                     <li><span style="color:var(--text-muted);font-size:0.85rem;">Bacolod City, Negros Occidental</span></li>
                     <li><span style="color:var(--text-muted);font-size:0.85rem;">61 Barangays Supported</span></li>
-                    <li><a href="<?= BASE_URL ?>/customer/book.php" style="color:var(--color-primary);font-size:0.85rem;font-weight:600;">Check Availability →</a></li>
+                    <li><a href="<?= BASE_URL ?>/customer/<?= isset($pdo) && BookingPricing::specificQuoteEnabled($pdo) ? 'discover.php' : 'book.php' ?>" class="footer-availability-link">Check Availability →</a></li>
                 </ul>
             </div>
             <div class="footer-col">
@@ -142,7 +161,6 @@ $isAdminBookingsActive = str_ends_with($currentScript, 'bookings.php')
 </footer>
 <?php endif; ?>
 
-<script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
 <?php
 // Pass any pending flash messages to JS as Swal toasts
 $flashMessages = [];
@@ -163,5 +181,6 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 </script>
 <?php endif; ?>
+<script src="<?= BASE_URL ?>/assets/js/phase6_forms.js?v=<?= filemtime(__DIR__ . '/../assets/js/phase6_forms.js') ?>"></script>
 </body>
 </html>

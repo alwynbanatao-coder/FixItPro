@@ -187,7 +187,7 @@ module.exports=async function(page,cfg){
   await customer.locator('#filterBookingDate').fill(fixture.date);await customer.locator('#filterBookingDate').dispatchEvent('change');await customer.locator('#filterBookingSlot').selectOption('15:00');
   await customer.waitForFunction(id=>workersData.some(w=>w.id===id),fixture.roles.worker.id);
   await customer.locator('[onclick="confirmPreselectedWorker()"]').click();
-  await customer.locator('#inputJobDescription').fill('Synthetic Phase 5 final integration repair');await customer.locator('#inputStreet').fill('Synthetic Test Street');await customer.locator('#inputBarangay').selectOption('Alangilan');
+  await customer.locator('#inputJobDescription').fill('Synthetic Phase 5 final integration repair to fix leaking water pipes under the kitchen sink');await customer.locator('#inputStreet').fill('Synthetic Test Street');await customer.locator('#inputBarangay').selectOption('Alangilan');
   await customer.locator('[name=destination_confirmed]').check();await customer.locator('#btnGoToStep3').click();
   await customer.locator('#estimatedDurationSelect').selectOption('1');await customer.waitForFunction(()=>!slotValidationPending);
   check((await customer.locator('#calcRowTotal').innerText()).includes('525.00'),'visible estimate preserves 350 rate and 1.5-hour minimum');

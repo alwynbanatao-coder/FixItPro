@@ -42,10 +42,102 @@ function isWithinBacolodBoundary($lat, $lng): bool {
     return $inside;
 }
 
+/** Sourced land-only map overlay; never substitutes for booking validation. */
+function getBacolodLandDisplay(): array {
+    static $data = null;
+    if ($data === null) {
+        $data = json_decode((string)@file_get_contents(__DIR__.'/../assets/data/bacolod-land.geojson'), true);
+    }
+    return is_array($data) ? $data : ['type'=>'FeatureCollection', 'features'=>[]];
+}
+
 /** Address-only bookings remain unconfirmed; never substitute an invented GPS pin. */
 function isDeclaredBacolodAddress(string $address): bool {
     $parts = array_map('trim', explode(',', $address));
     if (count($parts) < 3 || array_pop($parts) !== 'Bacolod City') return false;
     $barangay = array_pop($parts);
     return array_key_exists($barangay, getBacolodBarangayCoordinates()) && trim(implode(' ', $parts)) !== '';
+}
+
+/** Calculate great-circle distance between two coordinates in kilometers using Haversine formula. */
+function bacolodDistanceKm(float $lat1, float $lng1, float $lat2, float $lng2): float {
+    $earthRadiusKm = 6371.0;
+    $dLat = deg2rad($lat2 - $lat1);
+    $dLng = deg2rad($lng2 - $lng1);
+    $a = sin($dLat / 2) * sin($dLat / 2) +
+         cos(deg2rad($lat1)) * cos(deg2rad($lat2)) *
+         sin($dLng / 2) * sin($dLng / 2);
+    $c = 2 * atan2(sqrt($a), sqrt(1 - $a));
+    return $earthRadiusKm * $c;
+}
+
+/**
+ * Validates booking street address and optional/mandatory landmark quality.
+ * Returns null if valid, or a descriptive validation error string if invalid.
+ */
+function validateBookingAddressQuality(?string $street, ?string $landmark = null): ?string {
+    $street = trim((string)$street);
+    if ($street === '') {
+        return 'Enter your street, building, or purok address.';
+    }
+    if (mb_strlen($street) < 8) {
+        return 'Enter a more specific street address (at least 8 characters, e.g., house number and street or subdivision).';
+    }
+    $words = preg_split('/\s+/u', $street, -1, PREG_SPLIT_NO_EMPTY);
+    if (count($words) < 2) {
+        return 'Enter a complete street address including street name and house/purok number.';
+    }
+    if (preg_match('/(.)\1{4,}/u', $street)) {
+        return 'Enter a valid street address.';
+    }
+    $placeholders = ['test', 'asdf', 'none', 'n/a', 'na', 'fake', 'unknown', 'sample', 'xxx', 'qwerty', 'nowhere', 'null', 'nothing', 'whatever'];
+    $cleanStreet = strtolower(trim(preg_replace('/[^a-z0-9]/i', '', $street)));
+    if (in_array($cleanStreet, $placeholders, true)) {
+        return 'Enter a valid street address instead of a placeholder.';
+    }
+
+    if ($landmark !== null) {
+        $landmark = trim((string)$landmark);
+        if ($landmark === '') {
+            return 'Enter a nearby landmark or reference point (at least 5 characters) to help the worker locate you.';
+        }
+        if (mb_strlen($landmark) < 5) {
+            return 'Enter a nearby landmark or reference point of at least 5 characters.';
+        }
+        if (preg_match('/(.)\1{4,}/u', $landmark)) {
+            return 'Enter a recognizable landmark or reference point.';
+        }
+        $cleanLandmark = strtolower(trim(preg_replace('/[^a-z0-9]/i', '', $landmark)));
+        if (in_array($cleanLandmark, $placeholders, true)) {
+            return 'Enter a recognizable landmark or reference point instead of a placeholder.';
+        }
+    }
+
+    return null;
+}
+
+/**
+ * Enforces geographic consistency between a selected Bacolod barangay and the customer's map pin.
+ *
+ * @throws InvalidArgumentException
+ */
+function assertAddressBarangayPinConsistency(string $barangay, ?float $lat, ?float $lng): void {
+    if ($lat === null || $lng === null || !serviceCoordinatesValid($lat, $lng)) {
+        throw new InvalidArgumentException('A confirmed map pin within Bacolod City is required.');
+    }
+    $centroids = function_exists('getBacolodBarangayCoordinates') ? getBacolodBarangayCoordinates() : [];
+    if (!isset($centroids[$barangay])) {
+        throw new InvalidArgumentException('Select a valid Bacolod City barangay.');
+    }
+    [$cLat, $cLng] = $centroids[$barangay];
+    $distanceKm = bacolodDistanceKm((float)$lat, (float)$lng, (float)$cLat, (float)$cLng);
+    $isExpansive = in_array($barangay, [
+        'Alangilan', 'Granada', 'Cabug', 'Felisa', 'Handumanan',
+        'Mansilingan', 'Punta Taytay', 'Vista Alegre', 'Sum-ag', 'Pahanocoy', 'Tangub'
+    ], true);
+    $maxAllowedRadiusKm = $isExpansive ? 6.5 : 3.5;
+    if ($distanceKm > $maxAllowedRadiusKm) {
+        $roundedDist = round($distanceKm, 1);
+        throw new InvalidArgumentException("The pinned location is {$roundedDist} km away from {$barangay}'s center. Please place your pin within {$barangay} or select the matching barangay.");
+    }
 }

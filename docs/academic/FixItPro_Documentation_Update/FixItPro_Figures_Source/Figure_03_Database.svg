@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1020" viewBox="0 0 1800 1020">
+<rect width="1800" height="1020" fill="white"/>
+<text x="55" y="61" text-anchor="start" font-family="Arial" font-size="31" font-weight="700" fill="#203247">Database architecture</text>
+<line x1="55" y1="82" x2="1745" y2="82" stroke="#A9BBC9" stroke-width="2"/>
+<text x="55" y="107" text-anchor="start" font-family="Arial" font-size="16" font-weight="400" fill="#536A7E">31 verified tables grouped by responsibility; table names match the live schema</text>
+<rect x="55" y="155" width="555" height="375" rx="14" fill="#EAF3F8" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="73" y="193" text-anchor="start" font-family="Arial" font-size="24" font-weight="700" fill="#255C83">Accounts and authentication</text>
+<text x="73" y="228" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">users</text>
+<text x="73" y="254" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">email_verifications</text>
+<text x="73" y="280" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">password_resets</text>
+<text x="73" y="306" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">login_attempts</text>
+<text x="73" y="332" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">account_deletion_requests</text>
+<rect x="640" y="155" width="555" height="375" rx="14" fill="#EAF3F8" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="658" y="193" text-anchor="start" font-family="Arial" font-size="24" font-weight="700" fill="#255C83">Worker profiles and scheduling</text>
+<text x="658" y="228" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">worker_profiles</text>
+<text x="658" y="254" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">worker_services</text>
+<text x="658" y="280" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">categories</text>
+<text x="658" y="306" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">worker_schedule</text>
+<text x="658" y="332" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">worker_unavailable_dates</text>
+<text x="658" y="358" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">worker_verifications</text>
+<text x="658" y="384" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">worker_certifications</text>
+<text x="658" y="410" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">portfolio_images</text>
+<rect x="1225" y="155" width="555" height="375" rx="14" fill="#E8F3F0" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="1243" y="193" text-anchor="start" font-family="Arial" font-size="24" font-weight="700" fill="#255C83">Booking and offers</text>
+<text x="1243" y="228" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">bookings</text>
+<text x="1243" y="254" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">booking_status_history</text>
+<text x="1243" y="280" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">booking_notification_outbox</text>
+<text x="1243" y="306" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">messages</text>
+<rect x="55" y="570" width="555" height="375" rx="14" fill="#EAF3F8" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="73" y="608" text-anchor="start" font-family="Arial" font-size="24" font-weight="700" fill="#255C83">Cancellation and disputes</text>
+<text x="73" y="643" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">booking_cancellation_policies</text>
+<text x="73" y="669" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">booking_policy_acknowledgments</text>
+<text x="73" y="695" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">booking_cancellation_cases</text>
+<text x="73" y="721" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">booking_cancellation_events</text>
+<text x="73" y="747" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">complaints</text>
+<rect x="640" y="570" width="555" height="375" rx="14" fill="#EAF3F8" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="658" y="608" text-anchor="start" font-family="Arial" font-size="24" font-weight="700" fill="#255C83">Location and feedback</text>
+<text x="658" y="643" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">worker_locations</text>
+<text x="658" y="669" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">booking_arrival_requests</text>
+<text x="658" y="695" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">reviews</text>
+<text x="658" y="721" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">review_reports</text>
+<rect x="1225" y="570" width="555" height="375" rx="14" fill="#EAF3F8" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="1243" y="608" text-anchor="start" font-family="Arial" font-size="24" font-weight="700" fill="#255C83">Cash payment and administration</text>
+<text x="1243" y="643" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">booking_payment_acknowledgments</text>
+<text x="1243" y="669" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">booking_payment_events</text>
+<text x="1243" y="695" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">notifications</text>
+<text x="1243" y="721" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">admin_audit_log</text>
+<text x="1243" y="747" text-anchor="start" font-family="Arial" font-size="19" font-weight="400" fill="#203247">system_jobs</text>
+</svg>

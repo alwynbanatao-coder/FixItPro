@@ -3,24 +3,48 @@ require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/classes/TravelEligibility.php';
 require_once __DIR__ . '/../includes/classes/ArrivalPolicy.php';
 require_once __DIR__ . '/../includes/classes/ActiveJobPolicy.php';
+require_once __DIR__ . '/../includes/classes/SpecificQuoteTravelService.php';
+require_once __DIR__ . '/../includes/classes/SpecificQuoteAccountabilityService.php';
+require_once __DIR__ . '/../includes/classes/SpecificQuoteSettlementService.php';
+require_once __DIR__ . '/../includes/classes/SpecificQuoteReviewService.php';
+require_once __DIR__ . '/../includes/specific_review_panel.php';
+require_once __DIR__ . '/../includes/classes/PaymentAcknowledgmentService.php';
+require_once __DIR__ . '/../includes/phase5d_maintenance.php';
 requireLogin(ROLE_WORKER);
+require_once __DIR__ . '/../includes/booking_cancellation_view.php';
+require_once __DIR__ . '/../includes/payment_acknowledgment_view.php';
 $user   = getCurrentUser();
 $pdo    = getDB();
+$phase5dActions = phase5dPendingActions($pdo, (int)$user['id'], 'worker');
 $wp     = getCurrentWorkerProfile();
 require_once __DIR__ . '/../includes/worker_onboarding.php';
 $onboarding = workerOnboardingSummary($pdo,$user,$wp);
 
 require_once __DIR__ . '/../includes/worker_pending_requests.php';
 $pendingBookings = getWorkerPendingRequests($pdo, (int)$user['id']);
+$quoteScopeSql = BookingPricing::serviceScopeSql('b', 'c');
+$quotePreviewStmt = $pdo->prepare("SELECT b.id, b.scheduled_at, {$quoteScopeSql} AS service_name, u.name AS customer_name
+    FROM bookings b LEFT JOIN categories c ON c.id=b.category_id JOIN users u ON u.id=b.customer_id
+    WHERE b.worker_id=? AND b.booking_model='specific_quote' AND b.status='quotation_pending'
+    ORDER BY b.created_at DESC, b.id DESC LIMIT 4");
+$quotePreviewStmt->execute([(int)$user['id']]);
+$pendingQuotePreview = $quotePreviewStmt->fetchAll();
+$pendingQuoteCountStmt = $pdo->prepare("SELECT COUNT(*) FROM bookings WHERE worker_id=? AND booking_model='specific_quote' AND status='quotation_pending'");
+$pendingQuoteCountStmt->execute([(int)$user['id']]);
+$pendingQuoteCount = (int)$pendingQuoteCountStmt->fetchColumn();
 
 // Appointments scheduled for today and later, kept separate for quick scanning.
+$totalSql = BookingPricing::displayTotalSql('b');
 $stmt = $pdo->prepare("
-    SELECT b.*, c.name AS cat_name, c.icon AS cat_icon,
+    SELECT b.*, " . BookingPricing::serviceScopeSql('b', 'c') . " AS cat_name, c.icon AS cat_icon,
+           {$totalSql} AS display_total, q.estimated_duration_minutes,
+           EXISTS(SELECT 1 FROM booking_quotations bq WHERE bq.booking_id = b.id) AS has_quotations,
            u.name AS customer_name, u.phone AS customer_phone
     FROM bookings b
-    JOIN categories c ON b.category_id = c.id
+    LEFT JOIN categories c ON b.category_id = c.id
+    LEFT JOIN booking_quotations q ON q.id = b.accepted_quotation_id
     JOIN users u ON b.customer_id = u.id
-    WHERE b.worker_id = ? AND b.status IN ('accepted','arrived','in_progress')
+    WHERE b.worker_id = ? AND b.status IN ('accepted','arrived','in_progress','reschedule_requested')
       AND b.scheduled_at >= CURDATE() AND b.scheduled_at < DATE_ADD(CURDATE(), INTERVAL 1 DAY)
     ORDER BY b.scheduled_at ASC
 ");
@@ -28,12 +52,15 @@ $stmt->execute([$user['id']]);
 $todayBookings = $stmt->fetchAll();
 
 $stmt = $pdo->prepare("
-    SELECT b.*, c.name AS cat_name, c.icon AS cat_icon,
+    SELECT b.*, " . BookingPricing::serviceScopeSql('b', 'c') . " AS cat_name, c.icon AS cat_icon,
+           {$totalSql} AS display_total, q.estimated_duration_minutes,
+           EXISTS(SELECT 1 FROM booking_quotations bq WHERE bq.booking_id = b.id) AS has_quotations,
            u.name AS customer_name, u.phone AS customer_phone
     FROM bookings b
-    JOIN categories c ON b.category_id = c.id
+    LEFT JOIN categories c ON b.category_id = c.id
+    LEFT JOIN booking_quotations q ON q.id = b.accepted_quotation_id
     JOIN users u ON b.customer_id = u.id
-    WHERE b.worker_id = ? AND b.status IN ('accepted','arrived')
+    WHERE b.worker_id = ? AND b.status IN ('accepted','arrived','reschedule_requested')
       AND b.scheduled_at >= DATE_ADD(CURDATE(), INTERVAL 1 DAY)
     ORDER BY b.scheduled_at ASC LIMIT 8
 ");
@@ -44,20 +71,41 @@ $upcomingBookings = $stmt->fetchAll();
 $activeSessions = ActiveJobPolicy::sessions($pdo, (int)$user['id']);
 $selectedBookingId = max(0, (int)($_GET['booking_id'] ?? 0));
 $selectionClause = $selectedBookingId > 0 ? ' AND b.id=?' : '';
-$activePredicate = ActiveJobPolicy::sql();
+$activePredicate = ActiveJobPolicy::sql('b', $pdo);
 $stmt = $pdo->prepare("
-    SELECT b.*, c.name AS cat_name, c.icon AS cat_icon,
+    SELECT b.*, " . BookingPricing::serviceScopeSql('b', 'c') . " AS cat_name, c.icon AS cat_icon,
+           {$totalSql} AS display_total, q.estimated_duration_minutes,
+           EXISTS(SELECT 1 FROM booking_quotations bq WHERE bq.booking_id = b.id) AS has_quotations,
            u.name AS customer_name, u.phone AS customer_phone
     FROM bookings b
-    JOIN categories c ON b.category_id = c.id
+    LEFT JOIN categories c ON b.category_id = c.id
+    LEFT JOIN booking_quotations q ON q.id = b.accepted_quotation_id
     JOIN users u ON b.customer_id = u.id
-    WHERE b.worker_id = ? AND b.status IN ('accepted','arrived','in_progress')
+    WHERE b.worker_id = ? AND b.status IN ('accepted','arrived','in_progress','reschedule_requested')
       $selectionClause
-    ORDER BY CASE WHEN b.status='in_progress' THEN 0 WHEN b.status='arrived' THEN 1 WHEN $activePredicate THEN 2 ELSE 3 END, b.scheduled_at ASC, b.id ASC
+    ORDER BY CASE WHEN $activePredicate THEN 0 WHEN b.booking_model='legacy_hourly' AND b.status='accepted' THEN 1 WHEN b.status='accepted' THEN 2 WHEN b.status='in_progress' THEN 3 ELSE 4 END, b.scheduled_at ASC, b.id ASC
     LIMIT 1
 ");
 $stmt->execute($selectedBookingId > 0 ? [$user['id'], $selectedBookingId] : [$user['id']]);
 $activeJob = $stmt->fetch();
+$activeJobIsSpecificQuote = $activeJob && ($activeJob['booking_model'] ?? 'legacy_hourly') === 'specific_quote';
+$selectedJobUpdate = null;
+$selectedJobPayment = null;
+if (!$activeJob && $selectedBookingId > 0) {
+    $updateStmt = $pdo->prepare("
+        SELECT b.*, " . BookingPricing::serviceScopeSql('b', 'c') . " AS cat_name, u.name AS customer_name
+        FROM bookings b
+        LEFT JOIN categories c ON b.category_id = c.id
+        JOIN users u ON b.customer_id = u.id
+        WHERE b.id=? AND b.worker_id=?
+    ");
+    $updateStmt->execute([$selectedBookingId, $user['id']]);
+    $selectedJobUpdate = $updateStmt->fetch() ?: null;
+    if ($selectedJobUpdate && $selectedJobUpdate['status'] === 'completed') {
+        $selectedJobPayment = PaymentAcknowledgmentService::getForBooking($pdo, (int)$selectedJobUpdate['id']);
+    }
+}
+$activeCancellation = $activeJob ? BookingCancellation::activeCase($pdo, $activeJob) : null;
 $arrivalRequest = null;
 if ($activeJob) {
     $arrivalStmt = $pdo->prepare('SELECT id,status,resolution_reason FROM booking_arrival_requests WHERE booking_id=? ORDER BY id DESC LIMIT 1');
@@ -65,23 +113,46 @@ if ($activeJob) {
     $arrivalRequest = $arrivalStmt->fetch() ?: null;
 }
 $arrivalRequestState = $arrivalRequest ? $arrivalRequest['id'] . ':' . $arrivalRequest['status'] : '';
-$canStartWork = $activeJob && $activeJob['status'] === 'arrived' && count($activeSessions) === 1 && ArrivalPolicy::confirmed($pdo, $activeJob);
-$travelEligibility = $activeJob ? ActiveJobPolicy::travelEligibility($pdo, $activeJob) : ['can_start'=>false,'reason'=>''];
-if (!$user['is_verified'] || empty($user['email_verified_at'])) $travelEligibility = ['can_start'=>false,'reason'=>'Worker approval and email verification are required before travel.'];
-$activeTravelBookingId = $activeJob && ActiveJobPolicy::canTrack($activeJob, $activeSessions)
+$canRequestArrivalRecovery = $activeJob && ArrivalPolicy::canRequestRecovery($pdo, $activeJob);
+$arrivalPending = ($arrivalRequest['status'] ?? '') === 'pending';
+$activeJobStatusLabel = $activeJob ? ucwords(str_replace('_', ' ', $activeJob['status'])) : 'Active Job';
+if ($arrivalPending && ($canRequestArrivalRecovery || ($activeJob['status'] ?? '') === 'accepted')) {
+    $activeJobStatusLabel = 'Awaiting customer confirmation';
+} elseif ($canRequestArrivalRecovery) {
+    $activeJobStatusLabel = 'Arrival unconfirmed';
+}
+$canStartWork = $activeJob && !$activeJobIsSpecificQuote && $activeJob['status'] === 'arrived' && count($activeSessions) === 1 && ArrivalPolicy::confirmed($pdo, $activeJob);
+$travelEligibility = ($activeJob && !$activeJobIsSpecificQuote) ? ActiveJobPolicy::travelEligibility($pdo, $activeJob) : ['can_start'=>false,'reason'=>''];
+if (!$activeJobIsSpecificQuote && (!$user['is_verified'] || empty($user['email_verified_at']))) $travelEligibility = ['can_start'=>false,'reason'=>'Worker approval and email verification are required before travel.'];
+$specificTravelEnabled = $activeJob && $activeJobIsSpecificQuote && SpecificQuoteTravelService::enabled($pdo);
+$activeTravelAuth = $specificTravelEnabled ? SpecificQuoteTravelService::latestForBooking($pdo, (int)$activeJob['id']) : null;
+$activeReadinessExpired = $activeTravelAuth !== null && TravelDelayPolicy::readinessExpired($activeTravelAuth, time());
+$specificTravelElig = $specificTravelEnabled ? ActiveJobPolicy::travelEligibility($pdo, $activeJob) : ['can_start'=>false,'reason'=>''];
+if ($specificTravelEnabled && (!$user['is_verified'] || empty($user['email_verified_at']))) $specificTravelElig = ['can_start'=>false,'reason'=>'Worker approval and email verification are required before travel.'];
+$activeTravelBookingId = $activeJob && !$activeCancellation && (
+    (!$activeJobIsSpecificQuote && ActiveJobPolicy::canTrack($activeJob, $activeSessions))
+    || ($specificTravelEnabled && SpecificQuoteTravelService::isDeparted($activeJob) && count($activeSessions) === 1 && (int)$activeSessions[0]['id'] === (int)$activeJob['id'])
+)
     ? (int)$activeJob['id']
     : 0;
 
 // Stats
-$statsStmt = $pdo->prepare("SELECT COUNT(*) AS total,
-    COALESCE(SUM(total_price), 0) AS completed_value,
-    (SELECT COUNT(*) FROM bookings WHERE worker_id=? AND status='pending') AS pending_count
+$statsStmt = $pdo->prepare("SELECT COUNT(*) AS total
     FROM bookings WHERE worker_id=? AND status='completed'");
-$statsStmt->execute([$user['id'], $user['id']]);
+$statsStmt->execute([$user['id']]);
 $stats = $statsStmt->fetch();
-$reviewStmt = $pdo->prepare('SELECT COUNT(*) AS total, AVG(rating) AS average FROM reviews WHERE worker_id=? AND is_hidden=0');
+$reviewStmt = $pdo->prepare('SELECT COUNT(*) AS total, AVG(rating) AS average FROM reviews WHERE worker_id=? AND ' . SpecificQuoteReviewService::publishedWorkerReviewSql($pdo));
 $reviewStmt->execute([$user['id']]);
 $ratingStats = $reviewStmt->fetch();
+
+$paymentInstalled = PaymentAcknowledgmentService::installed($pdo);
+$paymentSummary = PaymentAcknowledgmentService::getWorkerEarningsSummary($pdo, (int)$user['id']);
+$pendingCashActionCount = (int)$paymentSummary['pending_count']
+    + (int)$paymentSummary['not_received_count']
+    + (int)$paymentSummary['unrecorded_completed_count']
+    + (int)$paymentSummary['disputed_count'];
+$pendingPaymentJobs = PaymentAcknowledgmentService::getWorkerPendingAcknowledgments($pdo, (int)$user['id'], 5);
+$recentEarningsHistory = PaymentAcknowledgmentService::getWorkerEarningsHistory($pdo, (int)$user['id'], 5, 0, PaymentAcknowledgmentService::STATUS_CONFIRMED)['rows'];
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'toggle_availability') {
     verifyCsrf();
@@ -92,8 +163,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'toggl
     }
     $newAvail = (int)$availableValue;
     $isAjax = (!empty($_SERVER['HTTP_X_REQUESTED_WITH']) && strtolower($_SERVER['HTTP_X_REQUESTED_WITH']) === 'xmlhttprequest') || (isset($_POST['ajax']) && $_POST['ajax'] === '1');
-    if ($newAvail === 1 && (empty($user['email_verified_at']) || !$user['is_verified'])) {
-        $msg = 'Please verify your email and wait for admin approval before going online.';
+    if ($newAvail === 1 && ($msg = workerOnlineEligibilityNotice($pdo, $user, $wp)) !== null) {
+
         if ($isAjax) {
             header('Content-Type: application/json');
             echo json_encode(['success' => false, 'message' => $msg]);
@@ -116,29 +187,59 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'toggl
 $pageTitle = 'Worker Dashboard';
 include __DIR__ . '/../includes/header.php';
 ?>
+<link rel="stylesheet" href="<?= BASE_URL ?>/assets/css/role_dashboards.css?v=<?= filemtime(__DIR__ . '/../assets/css/role_dashboards.css') ?>">
+<link rel="stylesheet" href="<?= BASE_URL ?>/assets/css/worker_phase3a.css?v=<?= filemtime(__DIR__ . '/../assets/css/worker_phase3a.css') ?>">
+<link rel="stylesheet" href="<?= BASE_URL ?>/assets/css/worker_phase3b.css?v=<?= filemtime(__DIR__ . '/../assets/css/worker_phase3b.css') ?>">
 
-<div class="page-header">
+<div class="page-header worker-page-header">
   <div>
-    <h1>My Dashboard</h1>
-    <p>Manage your jobs and availability.</p>
+    <h1>Good day, <?= e(explode(' ', trim((string)$user['name']))[0]) ?><?php if ($onboarding['ready']): ?> <span class="badge badge-success">Setup complete</span><?php endif; ?></h1>
+    <p>Your next actions, incoming requests, and schedule at a glance.</p>
   </div>
-  <div style="display:flex;align-items:center;gap:1rem;flex-wrap:wrap">
-    <span id="availStatusText" style="font-size:.875rem;color:var(--text-secondary);display:inline-flex;align-items:center;gap:6px;">
-      <span class="status-dot" style="width:8px;height:8px;border-radius:50%;background:<?= $wp['is_available'] ? 'var(--color-secondary)' : 'var(--text-muted)' ?>;"></span>
+  <div class="worker-avail-controls">
+    <span id="availStatusText" class="worker-avail-badge <?= $wp['is_available'] ? 'is-online' : 'is-offline' ?>">
+      <span class="status-dot"></span>
       <span id="availLabel"><?= $wp['is_available'] ? 'Online & Available' : 'Offline' ?></span>
     </span>
-    <form method="POST" action="<?= BASE_URL ?>/worker/dashboard.php" id="toggleAvailabilityForm" style="margin:0">
+    <form method="POST" action="<?= BASE_URL ?>/worker/dashboard.php" id="toggleAvailabilityForm">
       <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
       <input type="hidden" name="action" value="toggle_availability">
       <input type="hidden" name="available" id="availInputVal" value="<?= $wp['is_available'] ? 0 : 1 ?>">
-      <button type="submit" id="btnToggleAvail" class="btn btn-sm <?= $wp['is_available'] ? 'btn-danger' : 'btn-secondary' ?>">
+      <button type="submit" id="btnToggleAvail" class="btn btn-sm <?= $wp['is_available'] ? 'btn-danger' : 'btn-primary' ?>">
         <?= $wp['is_available'] ? 'Go Offline' : 'Go Online' ?>
       </button>
     </form>
   </div>
 </div>
 
+<nav class="role-dashboard-jumps" aria-label="Worker dashboard sections">
+  <?php if ($activeJob): ?><a href="#activeJobHandoffSection"><small>Current booking</small><strong>#<?= (int)$activeJob['id'] ?></strong><span>Manage job →</span></a><?php endif; ?>
+  <a href="#<?= $pendingQuoteCount ? 'worker-quote-preview' : 'incoming-requests' ?>"><small>Incoming Requests</small><strong><?= count($pendingBookings) + $pendingQuoteCount ?> pending</strong><span>Review requests →</span></a>
+  <a href="#schedule-title"><small>Today's Schedule</small><strong><?= count($todayBookings) ?> jobs</strong><span>Open schedule →</span></a>
+  <?php if ($paymentInstalled): ?><a href="#pending-cash-acknowledgments"><small>Cash Actions</small><strong><?= $pendingCashActionCount ?> pending</strong><span>Review cash →</span></a><?php endif; ?>
+  <?php if (!$onboarding['ready']): ?><a href="#workerOnboarding"><small>Account setup</small><strong>Continue setup</strong><span>Review steps →</span></a><?php endif; ?>
+</nav>
+
 <?php $successFlash = getFlash('success'); if ($successFlash): ?><div class="alert alert-success" role="status"><?= e($successFlash) ?></div><?php endif; ?>
+<?php if ($phase5dActions): ?>
+<section class="card worker-pending-actions-card" role="region" aria-label="Pending historical booking actions">
+  <h2>Pending actions across your bookings</h2>
+  <ul class="worker-pending-actions-list">
+    <?php foreach ($phase5dActions as $pending): ?>
+      <li class="worker-pending-actions-item"><a href="<?= BASE_URL ?>/worker/dashboard.php?booking_id=<?= (int)$pending['booking_id'] ?>">Booking #<?= (int)$pending['booking_id'] ?>: <?= e($pending['kind'] === 'review' ? 'Submit your review' : 'View unacknowledged ' . $pending['kind']) ?></a>
+        <?php if ($pending['late'] && in_array($pending['kind'], ['completion','cash'], true)): ?>
+          <form method="POST" action="<?= BASE_URL ?>/api/booking.php">
+            <input type="hidden" name="action" value="escalate_pending_ack"><input type="hidden" name="id" value="<?= (int)$pending['booking_id'] ?>">
+            <input type="hidden" name="ack_kind" value="<?= e($pending['kind']) ?>"><input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+            <input type="hidden" name="redirect_to" value="/worker/dashboard.php?booking_id=<?= (int)$pending['booking_id'] ?>">
+            <button type="submit" class="btn btn-outline-danger btn-sm">Request administrator review</button>
+          </form>
+        <?php endif; ?>
+      </li>
+    <?php endforeach; ?>
+  </ul>
+</section>
+<?php endif; ?>
 <?php $errorFlash = getFlash('error'); if ($errorFlash): ?><div class="alert alert-danger" role="alert"><?= e($errorFlash) ?></div><?php endif; ?>
 
 <script>
@@ -153,19 +254,48 @@ window.FIXITPRO_SERVER_NOW_MS = <?= (int)floor(microtime(true) * 1000) ?>;
 </audio>
 
 <div id="dispatchStatus" class="alert alert-warning alert-persistent" role="status" hidden></div><!-- Incoming Job Modal: stored booking deadline -->
-<div id="incomingJobModal" class="dispatch-modal-overlay" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="modalClientName">
+<style>
+#incomingJobModal:not(.active) { visibility:hidden; }
+#incomingJobModal .dispatch-modal-card { width:min(1100px, 96vw); max-width:1100px; max-height:92vh; display:flex; flex-direction:column; }
+#dispatchComparison { overflow:auto; min-height:0; padding:1.25rem; background:var(--bg-secondary); color:var(--text-primary); }
+.dispatch-comparison-notice { display:flex; align-items:center; gap:0.5rem; padding:0.625rem 0.875rem; margin-bottom:1rem; background:var(--bg-card); border:1px solid var(--border); border-radius:var(--radius-md); font-size:0.875rem; color:var(--text-secondary); }
+#dispatchComparisonSlot #incoming-requests { background:transparent; border:none; padding:0; margin:0; box-shadow:none; }
+#dispatchComparisonSlot #incoming-requests > .flex-between { display:none; }
+#dispatchDetail { overflow:auto; min-height:0; }
+
+#dispatchComparisonSlot .offer-comparison-grid { display:grid; grid-template-columns:minmax(0,1fr); gap:1rem; }
+#dispatchComparisonSlot .booking-card { min-width:0; overflow-wrap:anywhere; display:grid; grid-template-areas:"details" "deadline" "actions"; grid-template-rows:auto auto auto; gap:1rem; align-items:start; }
+#dispatchComparisonSlot .booking-header { grid-area:details; margin:0; }
+#dispatchComparisonSlot .offer-deadline { grid-area:deadline; }
+#dispatchComparisonSlot .booking-actions, #incomingJobModal .booking-actions { grid-area:actions; display:flex !important; flex-direction:column !important; align-items:stretch !important; justify-content:flex-start !important; gap:0.5rem !important; width:100% !important; align-self:start !important; }
+#dispatchComparisonSlot .offer-metadata { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.15rem 1rem; }
+#dispatchComparisonSlot .offer-description { grid-column:1 / -1; }
+#dispatchComparisonSlot .booking-actions > .btn, #dispatchComparisonSlot .booking-actions > button, #dispatchComparisonSlot .booking-actions > a, #incomingJobModal .booking-actions > .btn, #incomingJobModal .booking-actions > button, #incomingJobModal .booking-actions > a { width:100% !important; min-height:44px !important; height:auto !important; flex:0 0 auto !important; box-sizing:border-box !important; margin:0 !important; display:inline-flex !important; align-items:center !important; justify-content:center !important; text-align:center !important; white-space:normal !important; padding:0.625rem 1rem !important; font-size:0.875rem !important; line-height:1.25 !important; }
+#dispatchComparisonSlot .booking-actions-secondary, #incomingJobModal .booking-actions-secondary { display:grid !important; grid-template-columns:1fr 1fr !important; gap:0.5rem !important; width:100% !important; flex:0 0 auto !important; }
+#dispatchComparisonSlot .booking-header { align-items:flex-start; gap:.75rem; }
+#dispatchComparisonSlot .booking-header > div { min-width:0; flex:1 1 auto; }
+#dispatchComparisonSlot .booking-meta { margin-top:.35rem; }
+#incomingJobModal [hidden] { display:none !important; }
+@media (min-width:900px) { #dispatchComparisonSlot .booking-card { grid-template-columns:minmax(0,1fr) 260px; grid-template-rows:auto 1fr; grid-template-areas:"details actions" "deadline actions"; column-gap:1.5rem; align-items:start; } }
+@media (max-width:768px) { .booking-offer-card .booking-meta-row { grid-template-columns:minmax(0,1fr); } #dispatchComparisonSlot .booking-header { flex-direction:column; } #dispatchComparisonSlot .booking-header > div { width:100%; } }
+@media (max-width:480px) { #incomingJobModal .dispatch-modal-card { width:calc(100vw - 1rem); max-height:94vh; } #dispatchComparison { padding:.75rem; } #incomingJobModal .booking-offer-card { padding:.875rem; } #dispatchComparisonSlot .booking-actions-secondary, #incomingJobModal .booking-actions-secondary { grid-template-columns:1fr !important; } }
+</style>
+<div id="incomingJobModal" class="dispatch-modal-overlay" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="dispatchModalTitle">
   <div class="dispatch-modal-card">
     <div class="dispatch-modal-header" style="flex-wrap:wrap;gap:.5rem;">
-      <span class="dispatch-badge">
+      <span class="dispatch-badge" id="dispatchModalTitle">
         <span class="dispatch-pulse-dot"></span>
-        Incoming Request
+        Incoming Requests
       </span>
-      <button type="button" id="btnDispatchClose" class="btn btn-ghost btn-sm" style="color:#E2E8F0;" aria-label="Close request popup">Close</button><div class="dispatch-timer-box">
+      <button type="button" id="btnDispatchClose" class="btn btn-ghost btn-sm" aria-label="Close request popup">Close</button><div class="dispatch-timer-box" id="dispatchDetailTimer" hidden>
         <span class="dispatch-timer-val" id="modalTimerVal">—</span>
         <span class="dispatch-timer-lbl">Remaining</span>
       </div>
     </div>
     
+    <p id="dispatchModalStatus" role="status" style="padding:0 1.5rem;color:var(--text-secondary)"></p>
+    <div id="dispatchComparison"><div class="dispatch-comparison-notice"><?= svgIcon('alert', 16, 'icon-sm') ?> <span>Compare incoming requests before choosing. Each request has its own response deadline.</span></div><div id="dispatchComparisonSlot"></div></div>
+    <div id="dispatchDetail" hidden><button type="button" id="btnDispatchBack" class="btn btn-ghost btn-sm" style="margin:1rem 1.5rem 0">Back to requests</button>
     <div class="dispatch-modal-body">
       <div class="dispatch-service-row">
         <div class="dispatch-service-icon" id="modalServiceIcon">
@@ -173,7 +303,7 @@ window.FIXITPRO_SERVER_NOW_MS = <?= (int)floor(microtime(true) * 1000) ?>;
         </div>
         <div class="dispatch-service-info">
           <h3 id="modalServiceName">Plumbing Service</h3>
-          <p>Requested by <strong id="modalClientName" style="color:#F8FAFC;">Client</strong></p>
+          <p>Requested by <strong id="modalClientName" style="color:var(--text-primary);">Client</strong></p>
         </div>
       </div>
 
@@ -186,6 +316,18 @@ window.FIXITPRO_SERVER_NOW_MS = <?= (int)floor(microtime(true) * 1000) ?>;
           <span class="dispatch-detail-lbl">Estimated Fee</span>
           <span class="dispatch-detail-val dispatch-fee-highlight" id="modalEstimatedFee">₱350.00</span>
         </div>
+        <div class="dispatch-detail-item">
+          <span class="dispatch-detail-lbl">Estimated duration</span>
+          <span class="dispatch-detail-val" id="modalDuration">Not available</span>
+        </div>
+        <div class="dispatch-detail-item">
+          <span class="dispatch-detail-lbl">Approximate distance</span>
+          <span class="dispatch-detail-val" id="modalDistance">Not available</span>
+        </div>
+        <div class="dispatch-detail-item full-width">
+          <span class="dispatch-detail-lbl">Request submitted</span>
+          <span class="dispatch-detail-val" id="modalSubmitted">Not available</span>
+        </div>
         <div class="dispatch-detail-item full-width">
           <span class="dispatch-detail-lbl">Location (Street / Barangay)</span>
           <span class="dispatch-detail-val" id="modalAddress">
@@ -194,12 +336,12 @@ window.FIXITPRO_SERVER_NOW_MS = <?= (int)floor(microtime(true) * 1000) ?>;
         </div>
         <div class="dispatch-detail-item full-width" id="modalNotesRow" style="display:none;">
           <span class="dispatch-detail-lbl">Customer Notes</span>
-          <span class="dispatch-detail-val" id="modalNotes" style="font-size:0.85rem;color:#94A3B8;font-weight:400;"></span>
+          <span class="dispatch-detail-val" id="modalNotes" style="font-size:0.85rem;color:var(--text-secondary);font-weight:400;"></span>
         </div>
       </div>
     </div>
 
-    <p id="dispatchModalStatus" role="status" style="padding:0 1.5rem;color:var(--text-secondary)"></p><div class="dispatch-modal-actions">
+    <div class="dispatch-modal-actions">
       <button type="button" id="btnDispatchAccept" class="btn-dispatch-accept">
         <?= svgIcon('checkmark', 18) ?> Accept Job
       </button>
@@ -207,47 +349,131 @@ window.FIXITPRO_SERVER_NOW_MS = <?= (int)floor(microtime(true) * 1000) ?>;
         Decline
       </button>
     </div>
+    </div>
   </div>
 </div>
 
-<section class="card mb-3" id="workerOnboarding" aria-labelledby="onboardingTitle">
-  <h3 id="onboardingTitle"><?= $onboarding['ready'] ? 'Your setup is ready for booking requests' : 'Finish setting up your worker account' ?></h3>
-  <p style="color:var(--text-secondary);font-size:.875rem">Review your setup below. Each appointment depends on your available schedule and services.</p>
-  <ul style="list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:.75rem">
-  <?php foreach ($onboarding['items'] as $item): ?>
-    <li style="padding:.75rem;border:1px solid var(--border);border-radius:var(--radius-md);min-width:0">
-      <strong><?= $item['done'] ? '✓' : '○' ?> <?= e($item['label']) ?></strong>
-      <small style="display:block;color:var(--text-secondary);margin:.3rem 0"><?= e($item['detail']) ?></small>
-      <?php if (!$item['done'] || $item['label'] !== 'Email verified'): ?><a href="<?= e(BASE_URL.$item['url']) ?>"><?= $item['done'] ? 'Review' : 'Continue' ?></a><?php endif; ?>
-    </li>
-  <?php endforeach; ?>
-  </ul>
-  <p style="font-size:.875rem;margin:.5rem 0"><?= e($onboarding['availability']) ?></p>
-  <?php if ($onboarding['pending_certifications']): ?><p style="font-size:.875rem">Certification submissions awaiting review: <?= (int)$onboarding['pending_certifications'] ?>. <a href="<?= BASE_URL ?>/worker/verification.php">View submissions</a></p><?php endif; ?>
-  <?php if (empty($wp['service_lat']) || empty($wp['service_lng'])): ?><p style="font-size:.875rem;margin-bottom:0">Recommended: <a href="<?= BASE_URL ?>/worker/profile.php#location-section">set your service base pin</a> to help customers find you. This does not start live location sharing.</p><?php endif; ?>
-</section>
-
 <?php if ($selectedBookingId > 0 && !$activeJob): ?>
-<p class="alert alert-info alert-persistent" role="status">This selected booking has ended or is unavailable. Location sharing from this page is stopped. <a href="<?= BASE_URL ?>/worker/dashboard.php">Open the current job dashboard</a>.</p>
+<p class="alert alert-info alert-persistent" role="status">This selected booking has ended. Its review and settlement records remain available below. Location sharing from this page is stopped. <a href="<?= BASE_URL ?>/worker/dashboard.php">Open the current job dashboard</a>.</p>
 <?php elseif (count($activeSessions) > 1): ?>
 <p class="alert alert-warning alert-persistent" role="status">Conflicting active jobs need review. Location sharing is paused; contact support before starting another job.</p>
 <?php endif; ?>
+<?php if ($selectedJobUpdate && in_array($selectedJobUpdate['status'], ['reschedule_requested', 'completed'], true)): ?>
+<section class="card mb-3" aria-labelledby="selected-job-update">
+  <h2 id="selected-job-update">Booking #<?= (int)$selectedJobUpdate['id'] ?> · <?= $selectedJobUpdate['status'] === 'completed' ? 'Work complete' : 'Waiting for customer response' ?></h2>
+  <?php if ($selectedJobUpdate['status'] === 'reschedule_requested'): ?>
+    <p>Original time: <?= e(date('M d, g:i A', strtotime($selectedJobUpdate['scheduled_at']))) ?>.
+    Proposed time: <?= e(date('M d, g:i A', strtotime($selectedJobUpdate['proposed_time']))) ?> (Philippine time).</p>
+    <p>The customer needs to accept the proposed time before you can proceed. Check the booking before starting travel.</p>
+    <?php if (!empty($selectedJobUpdate['proposal_expires_at'])): ?>
+      <p>Proposal expires <?= e(date('M d, g:i A', strtotime($selectedJobUpdate['proposal_expires_at']))) ?> (Philippine time).</p>
+    <?php endif; ?>
+  <?php else: ?>
+    <p>Work is recorded as complete. <?= ($selectedJobUpdate['booking_model'] ?? 'legacy_hourly') === 'specific_quote' ? 'Review the mutually approved cash settlement and report actual cash received below.' : 'Cash payment is arranged directly with the customer; record the actual cash received below so the customer can acknowledge it.' ?></p>
+    <?php if ($paymentInstalled && ($selectedJobUpdate['booking_model'] ?? 'legacy_hourly') !== 'specific_quote'): ?>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap;padding:.75rem 0;border-top:1px solid var(--border);margin-top:.5rem;">
+        <div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;">
+          <?= paymentStatusBadge($selectedJobPayment['status'] ?? null) ?>
+          <?php if ($selectedJobPayment && $selectedJobPayment['reported_amount'] !== null): ?>
+            <strong class="payment-money">
+              <?= $selectedJobPayment['status'] === 'confirmed' ? 'Confirmed cash: ' : 'Reported cash: ' ?>₱<?= number_format((float)($selectedJobPayment['status'] === 'confirmed' ? $selectedJobPayment['confirmed_amount'] : $selectedJobPayment['reported_amount']), 2) ?>
+            </strong>
+          <?php endif; ?>
+        </div>
+        <div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;">
+          <?php
+            $btnText = !$selectedJobPayment
+              ? 'Record Cash Payment'
+              : (in_array($selectedJobPayment['status'], ['confirmed', 'disputed'], true) ? 'View Cash Record' : 'Update Cash Payment');
+            renderWorkerPaymentModal($pdo, $selectedJobUpdate, $selectedJobPayment, '/worker/dashboard.php?booking_id=' . (int)$selectedJobUpdate['id'] . '#selected-job-update', $btnText, 'btn btn-sm btn-primary');
+          ?>
+          <a href="<?= BASE_URL ?>/worker/reports.php#completed-jobs" class="btn btn-sm btn-ghost">View completed jobs</a>
+        </div>
+      </div>
+    <?php else: ?>
+      <a href="<?= BASE_URL ?>/worker/reports.php#completed-jobs">View completed jobs</a>
+    <?php endif; ?>
+  <?php endif; ?>
+</section>
+<?php endif; ?>
+
+<?php
+$renderWorkerSettlementPanel = static function (array $job) use ($pdo): void {
+  if (!SpecificQuoteTravelService::enabled($pdo) || !SpecificQuoteSettlementService::schemaReady($pdo)
+      || ($job['booking_model'] ?? 'legacy_hourly') !== 'specific_quote'
+      || !in_array(($job['status'] ?? ''), ['completed','in_progress','cancelled'], true)
+      || empty($job['accepted_quotation_id'])) {
+    return;
+  }
+  $wSettlement = SpecificQuoteSettlementService::latestForBooking($pdo, (int)$job['id']);
+  $wPayment = PaymentAcknowledgmentService::installed($pdo) ? PaymentAcknowledgmentService::getForBooking($pdo, (int)$job['id']) : null;
+  $jid = (int)$job['id'];
+?>
+  <div class="card" style="border:1px solid var(--border);border-radius:8px;padding:.65rem;margin:.5rem 0;display:grid;gap:.4rem;">
+    <strong>Cash Settlement &amp; Payment (Booking #<?= $jid ?>)</strong>
+    <?php if (!$wSettlement || $wSettlement['status'] === 'rejected'): ?>
+      <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.4rem;">
+        <input type="hidden" name="action" value="propose_settlement"><input type="hidden" name="id" value="<?= $jid ?>">
+        <input type="hidden" name="csrf_token" value="<?= csrf() ?>"><input type="hidden" name="redirect_to" value="/worker/dashboard.php?booking_id=<?= $jid ?>">
+        <label style="display:grid;gap:.25rem;">Settlement type
+          <select class="form-control" name="settlement_type"><option value="full">Full agreed quotation</option><option value="partial">Partial completion</option><option value="disputed_adjustment">Disputed work adjustment</option><option value="withdrawal_adjustment">Withdrawal adjustment</option></select>
+        </label>
+        <label style="display:grid;gap:.25rem;">Proposed cash amount (PHP)
+          <input type="number" step="0.01" min="0" class="form-control" name="settlement_amount" required>
+        </label>
+        <label style="display:grid;gap:.25rem;">Settlement notes
+          <input type="text" class="form-control" name="reason" minlength="5" maxlength="1000" required>
+        </label>
+        <button type="submit" class="btn btn-primary btn-sm">Propose Cash Settlement</button>
+      </form>
+    <?php elseif ($wSettlement['status'] === 'proposed' && $wSettlement['proposed_by_role'] === 'customer'): ?>
+      <div>Customer proposed ₱<?= number_format((float)$wSettlement['proposed_settlement_amount'], 2) ?> (<?= e($wSettlement['adjustment_notes']) ?>)</div>
+      <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:flex;gap:.4rem;">
+        <input type="hidden" name="action" value="approve_settlement"><input type="hidden" name="id" value="<?= $jid ?>">
+        <input type="hidden" name="settlement_id" value="<?= (int)$wSettlement['id'] ?>"><input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+        <input type="hidden" name="redirect_to" value="/worker/dashboard.php?booking_id=<?= $jid ?>">
+        <button type="submit" class="btn btn-primary btn-sm">Approve Cash Settlement</button>
+      </form>
+    <?php elseif (in_array($wSettlement['status'], ['approved','admin_resolved'], true)): ?>
+      <?php $automaticSettlement = str_starts_with((string)$wSettlement['adjustment_notes'], 'Automatically established'); ?>
+      <div><?= $automaticSettlement ? 'Final payable amount established automatically' : 'Approved settlement' ?>: ₱<?= number_format((float)$wSettlement['approved_settlement_amount'], 2) ?></div>
+      <?php if ((float)$wSettlement['approved_settlement_amount'] <= 0): ?>
+        <div role="status">Zero-amount settlement approved: no cash is payable and no payment acknowledgment is required.</div>
+      <?php elseif ($wPayment && ($wPayment['status'] ?? '') === 'disputed'): ?>
+        <div class="alert alert-warning" role="status" style="margin:0;">Cash payment is under discrepancy review and cannot be modified.</div>
+      <?php elseif (!$wPayment || in_array(($wPayment['status'] ?? ''), ['not_received','pending_customer'], true)): ?>
+        <form method="POST" action="<?= BASE_URL ?>/api/payment_acknowledgment.php" style="display:flex;gap:.4rem;align-items:end;flex-wrap:wrap;">
+          <input type="hidden" name="action" value="record_cash"><input type="hidden" name="booking_id" value="<?= $jid ?>">
+          <input type="hidden" name="csrf_token" value="<?= csrf() ?>"><input type="hidden" name="redirect_to" value="/worker/dashboard.php?booking_id=<?= $jid ?>">
+          <input type="number" step="0.01" min="0.01" class="form-control" name="reported_amount" value="<?= e((string)$wSettlement['approved_settlement_amount']) ?>" required style="width:8rem;">
+          <button type="submit" class="btn btn-secondary btn-sm">Record Cash Received</button>
+        </form>
+      <?php elseif ($wPayment && ($wPayment['status'] ?? '') === 'confirmed'): ?>
+        <div role="status">Cash payment mutually acknowledged: ₱<?= number_format((float)$wPayment['confirmed_amount'], 2) ?>.</div>
+      <?php endif; ?>
+    <?php else: ?>
+      <div>Settlement status: <?= e($wSettlement['status']) ?></div>
+    <?php endif; ?>
+  </div>
+<?php }; ?>
+<?php if ($selectedJobUpdate) { renderBookingCancellation($pdo, $selectedJobUpdate, 'worker', (int)$user['id']); $renderWorkerSettlementPanel($selectedJobUpdate); renderSpecificQuoteReviewPanel($pdo, $selectedJobUpdate, 'worker', (int)$user['id'], '/worker/dashboard.php?booking_id=' . (int)$selectedJobUpdate['id']); } ?>
+
 <!-- Active Job Handoff Section (Simplified View) -->
 <div id="activeJobHandoffSection" class="active-job-handoff-card" style="<?= $activeJob ? 'display:block;' : 'display:none;' ?>">
   <div class="active-job-header">
     <div>
       <div class="active-job-status-pill">
-        <?= svgIcon('wrench', 16) ?> <span id="activeJobStatusText"><?= $activeJob ? e(ucwords(str_replace('_', ' ', $activeJob['status']))) : 'Active Job' ?></span>
+        <?= svgIcon('wrench', 16) ?> <span id="activeJobStatusText" aria-live="polite" aria-atomic="true"><?= e($activeJobStatusLabel) ?></span>
       </div>
-      <h2 style="margin:0.5rem 0 0.2rem;font-size:1.35rem;font-weight:700;color:var(--text-primary);">
+      <h2 style="margin:0.5rem 0 0.2rem;font-size:1.25rem;font-weight:700;color:var(--text-primary);">
         <span id="activeJobServiceName"><?= $activeJob ? e($activeJob['cat_name']) : 'Service' ?></span> · <span id="activeJobCustomerName"><?= $activeJob ? e($activeJob['customer_name']) : 'Customer' ?></span>
       </h2>
       <?php if ($activeJob): ?><small id="selectedJobIdentity">Booking #<?= (int)$activeJob['id'] ?> · <?= $activeSessions && (int)$activeSessions[0]['id'] === (int)$activeJob['id'] ? 'Active job' : 'Selected appointment' ?></small><?php endif; ?>
-      <div style="font-size:0.88rem;color:var(--text-secondary);display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:0.35rem;">
+      <div style="font-size:0.875rem;color:var(--text-secondary);display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:0.35rem;">
         <span id="activeJobScheduledAt"><?= $activeJob ? date('D, M j · g:i A', strtotime($activeJob['scheduled_at'])) : '' ?></span>
-        <span id="activeJobEstimate"><?php if ($activeJob && $activeJob['estimated_duration_hours'] !== null): ?>Estimated work: <?= (int)$activeJob['estimated_duration_hours'] ?> hours · Est. ₱<?= number_format((float)$activeJob['estimated_labor_cost'], 2) ?><?php endif; ?></span>
-        <a href="<?= $activeJob && !empty($activeJob['customer_phone']) ? 'tel:' . e((string)$activeJob['customer_phone']) : '#' ?>" id="activeJobPhoneLink" style="<?= $activeJob && !empty($activeJob['customer_phone']) ? '' : 'display:none;' ?>;color:var(--color-primary);font-weight:600;text-decoration:none;">
-          <?= svgIcon('phone', 14) ?> <span id="activeJobPhoneText">Call <?= $activeJob && !empty($activeJob['customer_phone']) ? e((string)$activeJob['customer_phone']) : '' ?></span>
+        <span id="activeJobEstimate"><?php if ($activeJob && $activeJobIsSpecificQuote): ?>Agreed quotation: ₱<?= number_format((float)($activeJob['display_total'] ?? 0), 2) ?><?= !empty($activeJob['estimated_duration_minutes']) ? ' · ' . (int)$activeJob['estimated_duration_minutes'] . ' min' : '' ?><?php elseif ($activeJob && $activeJob['estimated_duration_hours'] !== null): ?>Estimated work: <?= (int)$activeJob['estimated_duration_hours'] ?> hours · Est. ₱<?= number_format((float)$activeJob['estimated_labor_cost'], 2) ?><?php endif; ?></span>
+        <a href="<?= $activeJob && !empty($activeJob['customer_phone']) ? 'tel:' . e((string)$activeJob['customer_phone']) : '#' ?>" id="activeJobPhoneLink" style="<?= $activeJob && !empty($activeJob['customer_phone']) ? '' : 'display:none;' ?>;color:var(--color-primary);font-weight:600;text-decoration:none;font-variant-numeric:tabular-nums;" title="Call <?= $activeJob && !empty($activeJob['customer_phone']) ? e((string)$activeJob['customer_phone']) : '' ?>">
+          <span id="activeJobPhoneText"><?= $activeJob && !empty($activeJob['customer_phone']) ? e((string)$activeJob['customer_phone']) : '' ?></span>
         </a>
       </div>
     </div>
@@ -263,104 +489,529 @@ window.FIXITPRO_SERVER_NOW_MS = <?= (int)floor(microtime(true) * 1000) ?>;
     $initialDirectionsUrl = 'https://www.google.com/maps/dir/?api=1&destination=' . rawurlencode($initialDest);
   ?>
   <div class="active-job-location-box">
-    <div style="display:flex;align-items:flex-start;gap:0.75rem;">
-      <div style="color:var(--color-primary);margin-top:2px;"><?= svgIcon('pin', 22) ?></div>
+    <div style="display:flex;align-items:flex-start;gap:0.75rem;min-width:0;flex:1 1 280px;">
+      <div style="color:var(--color-primary);margin-top:2px;flex-shrink:0;"><?= svgIcon('pin', 22) ?></div>
       <div>
         <div style="font-size:0.75rem;text-transform:uppercase;font-weight:700;color:var(--text-muted);letter-spacing:0.04em;">Service Destination Address</div>
-        <div id="activeJobAddress" style="font-size:1rem;font-weight:600;color:var(--text-primary);margin-top:2px;">
+        <div id="activeJobAddress" style="font-size:1rem;font-weight:600;color:var(--text-primary);margin-top:2px;word-break:break-word;">
           <?= $activeJob ? e($activeJob['address']) : 'Bacolod City' ?>
         </div>
       </div>
     </div>
     <a href="<?= e($initialDirectionsUrl) ?>" id="btnActiveJobDirections" target="_blank" rel="noopener noreferrer" class="btn-directions">
-      <?= svgIcon('map', 18) ?> Get Directions ↗
+      <?= svgIcon('map', 16) ?> Get Directions ↗
     </a>
   </div>
 
-  <div style="margin:.75rem 0">
-    <p id="workerGpsStatus" role="status" style="color:var(--text-secondary);font-size:.875rem"></p>
-    <button id="workerGpsRetry" type="button" class="btn btn-secondary btn-sm" hidden>Retry location access</button>
-    <?php if ($activeTravelBookingId): ?><small style="display:block;color:var(--text-secondary)">Keep this booking page open and visible during travel. Background tabs or a locked screen may delay GPS updates.</small><?php endif; ?>
+  <div class="active-job-gps-row">
+    <p id="workerGpsStatus" role="status" class="active-job-gps-text"></p>
+    <button id="workerGpsRetry" type="button" class="btn btn-outline btn-sm" hidden>Retry location access</button>
+    <?php if ($activeTravelBookingId): ?><small style="display:block;color:var(--text-secondary);font-size:0.8125rem;margin-top:0.375rem;">Keep this booking page open and visible during travel. Background tabs or a locked screen may delay GPS updates.</small><?php endif; ?>
   </div>
+
+  <?php
+    $openWorkerIncidents = SpecificQuoteAccountabilityService::schemaReady($pdo)
+      ? SpecificQuoteAccountabilityService::listOpenForUser($pdo, (int)$user['id'])
+      : [];
+    if ($openWorkerIncidents):
+  ?>
+  <div class="card" style="padding:1rem;margin-bottom:1rem;" role="region" aria-label="Accountability incidents requiring explanation">
+    <strong>Accountability Incidents Requiring Explanation</strong>
+    <?php foreach ($openWorkerIncidents as $owi): ?>
+      <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.4rem;margin-top:.6rem;">
+        <input type="hidden" name="action" value="dispute_incident">
+        <input type="hidden" name="id" value="<?= (int)$owi['booking_id'] ?>">
+        <input type="hidden" name="incident_id" value="<?= (int)$owi['id'] ?>">
+        <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+        <input type="hidden" name="redirect_to" value="/worker/dashboard.php">
+        <label style="font-size:.85rem;">Booking #<?= (int)$owi['booking_id'] ?> (<?= e($owi['incident_type']) ?>): <?= e($owi['reason']) ?>
+          <input type="text" class="form-control" name="reason" minlength="5" maxlength="1000" required placeholder="Submit your explanation or justification">
+        </label>
+        <button type="submit" class="btn btn-secondary btn-sm">Submit Justification / Dispute</button>
+      </form>
+    <?php endforeach; ?>
+  </div>
+  <?php endif; ?>
+
+  <?php if ($activeJob && !$activeJobIsSpecificQuote && $activeJob['status'] === 'accepted' && empty($activeJob['travel_started_at'])): ?>
+  <div class="pre-travel-check-card" role="region" aria-label="Pre-travel customer readiness recommendation">
+    <div class="pre-travel-check-icon" aria-hidden="true">
+      <?= svgIcon('phone', 18) ?>
+    </div>
+    <div class="pre-travel-check-body">
+      <strong class="pre-travel-check-title">
+        Confirm customer readiness before heading out
+      </strong>
+      <p class="pre-travel-check-desc">
+        Calling or chatting with <?= e($activeJob['customer_name']) ?> first ensures someone is at the address, preventing wasted fuel and travel time.
+      </p>
+      <div class="pre-travel-check-actions">
+        <?php if (!empty($activeJob['customer_phone'])): ?>
+          <a href="tel:<?= e((string)$activeJob['customer_phone']) ?>" class="btn btn-sm btn-outline pre-travel-action-btn">
+            <?= svgIcon('phone', 14) ?> Call <?= e((string)$activeJob['customer_phone']) ?>
+          </a>
+        <?php endif; ?>
+        <a href="<?= BASE_URL ?>/chat.php?booking_id=<?= (int)$activeJob['id'] ?>" class="btn btn-sm btn-ghost pre-travel-action-btn">
+          <?= svgIcon('message', 14) ?> Send Message
+        </a>
+      </div>
+    </div>
+  </div>
+  <?php endif; ?>
+
+  <?php if ($activeJob && $activeJobIsSpecificQuote):
+    $wStep = match ((string)($activeJob['status'] ?? '')) {
+      'accepted' => 2,
+      'arrived' => 3,
+      'in_progress' => 4,
+      'completed' => 5,
+      default => 0,
+    };
+    if ($wStep > 0):
+  ?>
+  <div class="lifecycle-stepper" aria-label="Job progress" style="margin-bottom:.85rem;">
+    <?php foreach ([1=>'1. Quotation', 2=>'2. Travel & Arrival', 3=>'3. Safety Check', 4=>'4. Work & Completion', 5=>'5. Cash & Review'] as $sNum => $sLabel):
+      $sCls = $sNum < $wStep ? 'is-done' : ($sNum === $wStep ? 'is-current' : '');
+    ?>
+      <div class="lifecycle-step <?= $sCls ?>"><span class="lifecycle-step-num"><?= $sNum < $wStep ? '✓' : $sNum ?></span><span><?= e($sLabel) ?></span></div>
+    <?php endforeach ?>
+  </div>
+  <?php endif; endif; ?>
+
   <!-- Quick Action Buttons -->
   <div class="active-job-quick-actions">
-    <a href="<?= BASE_URL ?>/chat.php<?= $activeJob ? '?booking_id=' . (int)$activeJob['id'] : '' ?>" id="btnActiveJobChat" class="btn btn-secondary btn-sm">
+    <a href="<?= BASE_URL ?>/chat.php<?= $activeJob ? '?booking_id=' . (int)$activeJob['id'] : '' ?>" id="btnActiveJobChat" class="btn btn-outline active-job-action-btn">
       <?= svgIcon('message', 16) ?> Start Chat
     </a>
     
-    <?php if ($activeJob): ?>
+    <?php if ($activeJob && $activeJobIsSpecificQuote): ?>
+      <?php $workerQuotesEnabled = BookingPricing::specificQuoteEnabled($pdo); ?>
+      <?php if ($workerQuotesEnabled || !empty($activeJob['has_quotations']) || $activeJob['accepted_quotation_id'] !== null): ?>
+        <a href="<?= BASE_URL ?>/quotation_requests.php?id=<?= (int)$activeJob['id'] ?>" class="btn btn-primary active-job-action-btn role-worker-quote-action">
+          <?= !empty($activeJob['travel_started_at']) ? 'View Accepted Quotation' : ($workerQuotesEnabled ? 'Manage / Revise Quotation' : 'View Quotation (Read-only)') ?>
+        </a>
+      <?php endif; ?>
+      <?php if (($activeJob['status'] ?? '') === 'accepted' && empty($activeJob['travel_started_at']) && strtotime($activeJob['scheduled_at']) > time()): ?>
+        <button type="button" onclick="rescheduleBooking(<?= (int)$activeJob['id'] ?>, '<?= csrf() ?>', '<?= e($activeJob['cancellation_policy_version'] ?? '') ?>')" class="btn btn-warning active-job-action-btn btn-booking-reschedule">
+          <?= svgIcon('calendar', 16) ?> Propose another time
+        </button>
+      <?php elseif (($activeJob['status'] ?? '') === 'reschedule_requested'): ?>
+        <div class="active-job-flow-area">
+          <div class="alert alert-warning" role="status" style="margin:0;">
+            <?php if (($activeJob['reschedule_requested_by'] ?? '') === 'customer'): ?>
+              <strong>Customer proposed a replacement appointment.</strong>
+              Proposed: <strong><?= e(date('M d, Y · g:i A', strtotime($activeJob['proposed_time']))) ?></strong> (Asia/Manila).
+              Your current confirmed time and agreed price remain effective until you accept.
+              <?php if (!empty($activeJob['proposal_expires_at'])): ?>
+                <span>Respond by <?= e(date('M d, Y g:i A', strtotime($activeJob['proposal_expires_at']))) ?>.</span>
+              <?php endif; ?>
+            <?php else: ?>
+              <strong>Your schedule proposal is awaiting the customer.</strong>
+              Proposed: <strong><?= e(date('M d, Y · g:i A', strtotime($activeJob['proposed_time']))) ?></strong> (Asia/Manila).
+              The original appointment and agreed pricing remain effective until accepted.
+              <?php if (!empty($activeJob['proposal_expires_at'])): ?>
+                <span>Proposal expires <?= e(date('M d, Y g:i A', strtotime($activeJob['proposal_expires_at']))) ?>.</span>
+              <?php endif; ?>
+            <?php endif; ?>
+          </div>
+          <?php if (($activeJob['reschedule_requested_by'] ?? '') === 'customer'): ?>
+            <div style="display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.65rem">
+              <?php foreach (['accept_reschedule' => 'Accept replacement (recheck availability)', 'reject_reschedule' => 'Reject proposal'] as $scheduleAction => $scheduleLabel): ?>
+                <form method="POST" action="<?= e(BASE_URL) ?>/api/booking.php">
+                  <input type="hidden" name="action" value="<?= e($scheduleAction) ?>">
+                  <input type="hidden" name="id" value="<?= (int)$activeJob['id'] ?>">
+                  <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+                  <input type="hidden" name="redirect_to" value="/worker/dashboard.php?booking_id=<?= (int)$activeJob['id'] ?>">
+                  <button type="submit" class="btn <?= $scheduleAction === 'accept_reschedule' ? 'btn-primary' : 'btn-ghost' ?> btn-sm"><?= e($scheduleLabel) ?></button>
+                </form>
+              <?php endforeach; ?>
+            </div>
+          <?php endif; ?>
+        </div>
+      <?php endif; ?>
+      <?php if (($activeJob['status'] ?? '') === 'arrived'): ?>
+        <?php if (SpecificQuoteTravelService::safetySchemaReady($pdo) && $activeTravelAuth): ?>
+          <div class="alert alert-success" role="status">Both parties verified arrival. Live travel tracking has ended.</div>
+          <?php if (empty($activeTravelAuth['worker_safety_acknowledged_at'])): ?>
+            <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="margin:.5rem 0;">
+              <input type="hidden" name="action" value="acknowledge_worker_safety">
+              <input type="hidden" name="id" value="<?= (int)$activeJob['id'] ?>">
+              <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+              <input type="hidden" name="redirect_to" value="/worker/dashboard.php?booking_id=<?= (int)$activeJob['id'] ?>">
+              <p style="font-size:.82rem;margin:0 0 .4rem;">Confirm that the work area appears safe to begin. This does not waive any safety rights or future complaints.</p>
+              <button type="submit" class="btn btn-primary btn-sm">Acknowledge On-Site Safety</button>
+            </form>
+          <?php elseif (empty($activeTravelAuth['safety_verified_at'])): ?>
+            <p role="status" style="font-size:.85rem;">Your safety acknowledgment is recorded. Waiting for the customer's independent safety acknowledgment.</p>
+          <?php else: ?>
+            <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="margin:.5rem 0;">
+              <input type="hidden" name="action" value="start">
+              <input type="hidden" name="id" value="<?= (int)$activeJob['id'] ?>">
+              <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+              <input type="hidden" name="redirect_to" value="/worker/dashboard.php?booking_id=<?= (int)$activeJob['id'] ?>">
+              <button type="submit" class="btn btn-primary btn-sm">Start Work</button>
+            </form>
+          <?php endif; ?>
+        <?php else: ?>
+          <p class="alert alert-success" role="status">Both parties verified arrival. Live travel tracking has ended. Work starts only after the Phase 4C mutual safety acknowledgment is available.</p>
+        <?php endif; ?>
+        <details><summary class="btn btn-outline-danger btn-sm">Emergency / Safety Withdrawal</summary>
+          <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.5rem;margin-top:.5rem;">
+            <input type="hidden" name="action" value="emergency_withdraw"><input type="hidden" name="id" value="<?= (int)$activeJob['id'] ?>">
+            <input type="hidden" name="csrf_token" value="<?= csrf() ?>"><input type="hidden" name="redirect_to" value="/worker/dashboard.php?booking_id=<?= (int)$activeJob['id'] ?>">
+            <label>Emergency / safety reason<textarea class="form-control" name="reason" minlength="10" maxlength="1000" required></textarea></label>
+            <button type="submit" class="btn btn-danger btn-sm">Confirm Emergency Withdrawal</button>
+          </form>
+        </details>
+      <?php elseif (($activeJob['status'] ?? '') === 'in_progress'): ?>
+        <?php if (SpecificQuoteTravelService::completionSchemaReady($pdo) && $activeTravelAuth && !empty($activeJob['accepted_quotation_id'])): ?>
+          <?php $agreedServices = SpecificQuoteTravelService::agreedServices($pdo, (int)$activeJob['id'], (int)$activeJob['accepted_quotation_id']); ?>
+          <?php if (($activeTravelAuth['completion_status'] ?? 'none') === 'none'): ?>
+            <form method="POST" action="<?= BASE_URL ?>/api/booking.php" enctype="multipart/form-data" style="display:grid;gap:.6rem;margin:.5rem 0;">
+              <input type="hidden" name="action" value="submit_completion_report">
+              <input type="hidden" name="id" value="<?= (int)$activeJob['id'] ?>">
+              <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+              <input type="hidden" name="redirect_to" value="/worker/dashboard.php?booking_id=<?= (int)$activeJob['id'] ?>">
+              <?php if (SpecificQuoteTravelService::partialQuantitySchemaReady($pdo)): ?>
+                <input type="hidden" name="completion_details_version" value="1">
+              <?php endif; ?>
+              <strong>Itemized Completion Report (Agreed Services)</strong>
+              <?php foreach ($agreedServices as $svc): $sid = (int)$svc['service_id']; ?>
+                <div style="border:1px solid var(--border);border-radius:6px;padding:.5rem;display:grid;gap:.35rem;">
+                  <div><strong><?= e($svc['service_name_snapshot']) ?></strong> (<?= e((string)$svc['approved_quantity']) ?> <?= e($svc['quantity_unit']) ?>)</div>
+                  <label style="font-size:.82rem;">Status
+                    <select class="form-control" name="service_outcomes[<?= $sid ?>][status]" required>
+                      <option value="completed">Completed</option>
+                      <?php if (SpecificQuoteTravelService::partialQuantitySchemaReady($pdo)): ?>
+                        <option value="partially_completed">Partially completed</option>
+                      <?php endif; ?>
+                      <option value="not_completed">Not completed</option>
+                    </select>
+                  </label>
+                  <?php if (SpecificQuoteTravelService::partialQuantitySchemaReady($pdo) && $svc['pricing_method'] === 'unit_based'): ?>
+                    <label style="font-size:.82rem;">Actual quantity completed (only required for partial completion)
+                      <input type="number" step="0.001" min="0" max="<?= e((string)$svc['approved_quantity']) ?>" class="form-control" name="service_outcomes[<?= $sid ?>][completed_quantity]" inputmode="decimal">
+                    </label>
+                  <?php elseif (SpecificQuoteTravelService::partialQuantitySchemaReady($pdo) && $svc['pricing_method'] === 'fixed'): ?>
+                    <label style="font-size:.82rem;">Completed scope (only required for partial completion)
+                      <textarea class="form-control" name="service_outcomes[<?= $sid ?>][completed_scope]" rows="3" maxlength="1000"></textarea>
+                    </label>
+                    <label style="font-size:.82rem;">Incomplete scope (only required for partial completion)
+                      <textarea class="form-control" name="service_outcomes[<?= $sid ?>][incomplete_scope]" rows="3" maxlength="1000"></textarea>
+                    </label>
+                    <label style="font-size:.82rem;">Explicit fixed labor amount proposed for the completed scope (PHP)
+                      <input type="number" step="0.01" min="0" max="<?= e((string)$svc['agreed_labor_amount']) ?>" class="form-control" name="service_outcomes[<?= $sid ?>][fixed_labor_adjustment]" inputmode="decimal">
+                    </label>
+                  <?php endif; ?>
+                  <label style="font-size:.82rem;">Notes / Reason (required if not completed, min 5 chars)
+                    <input type="text" class="form-control" name="service_outcomes[<?= $sid ?>][reason]" maxlength="1000" placeholder="Reason if incomplete or optional service note">
+                  </label>
+                </div>
+              <?php endforeach; ?>
+              <label style="font-size:.82rem;">Overall completion notes<textarea class="form-control" name="completion_notes" rows="3" maxlength="2000"></textarea></label>
+              <label style="font-size:.82rem;">Completion proof photo (required, JPG/PNG/WebP)<input type="file" class="form-control" name="proof_image" accept="image/jpeg,image/png,image/webp" required></label>
+              <button type="submit" class="btn btn-primary btn-sm">Submit Itemized Completion Report</button>
+            </form>
+            <?php if (BookingPricing::specificQuoteEnabled($pdo)): ?>
+              <div style="margin:.4rem 0;">
+                <a href="<?= BASE_URL ?>/quotation_requests.php?id=<?= (int)$activeJob['id'] ?>#on-site-variation" class="btn btn-outline btn-sm">Propose On-Site Variation</a>
+              </div>
+            <?php endif; ?>
+          <?php elseif ($activeTravelAuth['completion_status'] === 'submitted'): ?>
+            <div class="alert alert-info" role="status">Itemized completion report submitted. Waiting for the customer's independent confirmation.</div>
+          <?php elseif ($activeTravelAuth['completion_status'] === 'disputed'): ?>
+            <div class="alert alert-warning" role="status">Customer disputed completion: <?= e((string)$activeTravelAuth['customer_completion_dispute_reason']) ?></div>
+          <?php endif; ?>
+        <?php else: ?>
+          <div class="alert alert-info" role="status">Work is in progress on the agreed quotation services.</div>
+        <?php endif; ?>
+        <details><summary class="btn btn-outline-danger btn-sm">Emergency / Safety Withdrawal</summary>
+          <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.5rem;margin-top:.5rem;">
+            <input type="hidden" name="action" value="emergency_withdraw"><input type="hidden" name="id" value="<?= (int)$activeJob['id'] ?>">
+            <input type="hidden" name="csrf_token" value="<?= csrf() ?>"><input type="hidden" name="redirect_to" value="/worker/dashboard.php?booking_id=<?= (int)$activeJob['id'] ?>">
+            <label>Emergency / safety reason<textarea class="form-control" name="reason" minlength="10" maxlength="1000" required></textarea></label>
+            <button type="submit" class="btn btn-danger btn-sm">Confirm Emergency Withdrawal</button>
+          </form>
+        </details>
+      <?php endif; ?>
+      <?php if ($activeJob) $renderWorkerSettlementPanel($activeJob); ?>
+      <?php if ($specificTravelEnabled && SpecificQuoteAccountabilityService::schemaReady($pdo)): ?>
+        <?php
+          $workerIncidents = SpecificQuoteAccountabilityService::listForBooking($pdo, (int)$activeJob['id']);
+          $wGracePassed = !empty($activeJob['scheduled_at']) && time() >= strtotime((string)$activeJob['scheduled_at']) + 900;
+        ?>
+        <?php if (in_array(($activeJob['status'] ?? ''), ['accepted','arrived'], true) && $wGracePassed && (!empty($activeJob['travel_started_at']) || ($activeTravelAuth && !empty($activeTravelAuth['worker_arrival_confirmed_at'])))): ?>
+          <details style="margin-top:.5rem;">
+            <summary class="btn btn-outline-danger btn-sm">Report Customer No-Show</summary>
+            <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.5rem;margin-top:.5rem;">
+              <input type="hidden" name="action" value="report_no_show"><input type="hidden" name="id" value="<?= (int)$activeJob['id'] ?>">
+              <input type="hidden" name="csrf_token" value="<?= csrf() ?>"><input type="hidden" name="redirect_to" value="/worker/dashboard.php?booking_id=<?= (int)$activeJob['id'] ?>">
+              <label>Customer no-show details (min 10 chars)<textarea class="form-control" name="reason" minlength="10" maxlength="1000" required rows="3"></textarea></label>
+              <button type="submit" class="btn btn-danger btn-sm">Submit Customer No-Show Report</button>
+            </form>
+          </details>
+        <?php endif; ?>
+        <?php foreach ($workerIncidents as $wi): if ((int)$wi['user_id'] === (int)$user['id'] && $wi['status'] === 'reported'): ?>
+          <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.4rem;margin-top:.5rem;">
+            <input type="hidden" name="action" value="dispute_incident"><input type="hidden" name="id" value="<?= (int)$activeJob['id'] ?>"><input type="hidden" name="incident_id" value="<?= (int)$wi['id'] ?>">
+            <input type="hidden" name="csrf_token" value="<?= csrf() ?>"><input type="hidden" name="redirect_to" value="/worker/dashboard.php?booking_id=<?= (int)$activeJob['id'] ?>">
+            <label>Submit explanation/dispute for <?= e($wi['incident_type']) ?><input type="text" class="form-control" name="reason" minlength="5" maxlength="1000" required></label>
+            <button type="submit" class="btn btn-secondary btn-sm">Submit Justification / Dispute</button>
+          </form>
+        <?php endif; endforeach; ?>
+      <?php endif; ?>
+      <?php if ($specificTravelEnabled && ($activeJob['status'] ?? '') === 'accepted'): ?>
+        <div class="active-job-flow-area">
+          <?php if (!empty($activeJob['travel_started_at'])): ?>
+            <div class="alert alert-success" role="status" style="margin:0 0 .5rem;">
+              Authorized departure recorded. Live travel tracking is active.
+            </div>
+            <?php if ($activeTravelAuth && $activeTravelAuth['status'] === 'departed'): ?>
+              <?php if (empty($activeTravelAuth['worker_arrival_confirmed_at'])): ?>
+                <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="margin:0 0 .5rem;">
+                  <input type="hidden" name="action" value="confirm_worker_arrival"><input type="hidden" name="arrival_method" value="gps">
+                  <input type="hidden" name="id" value="<?= (int)$activeJob['id'] ?>"><input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+                  <input type="hidden" name="redirect_to" value="/worker/dashboard.php?booking_id=<?= (int)$activeJob['id'] ?>">
+                  <button type="submit" class="btn btn-primary btn-sm">Confirm arrival with recent GPS</button>
+                </form>
+                <details style="margin-bottom:.5rem;"><summary class="btn btn-outline btn-sm">GPS unavailable? Request mutual manual arrival</summary>
+                  <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.5rem;margin-top:.5rem;">
+                    <input type="hidden" name="action" value="confirm_worker_arrival"><input type="hidden" name="arrival_method" value="manual">
+                    <input type="hidden" name="id" value="<?= (int)$activeJob['id'] ?>"><input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+                    <input type="hidden" name="redirect_to" value="/worker/dashboard.php?booking_id=<?= (int)$activeJob['id'] ?>">
+                    <label>Why manual arrival is needed<textarea class="form-control" name="reason" minlength="10" maxlength="1000" required></textarea></label>
+                    <label>What failed with GPS<textarea class="form-control" name="gps_failure_details" minlength="5" maxlength="2000" required></textarea></label>
+                    <button type="submit" class="btn btn-secondary btn-sm">Record manual arrival request</button>
+                  </form>
+                </details>
+              <?php else: ?>
+                <p role="status" style="font-size:.82rem;">Your <?= e((string)$activeTravelAuth['worker_arrival_method']) ?> arrival confirmation is recorded. Waiting for the registered customer to confirm physical arrival.</p>
+              <?php endif; ?>
+              <?php if (empty($activeTravelAuth['worker_arrival_confirmed_at'])): ?>
+                <p role="status" style="font-size:.82rem;margin:0 0 .5rem;">Original agreed travel estimate: <?= (int)$activeTravelAuth['estimated_travel_minutes'] ?> minutes. <?= !empty($activeTravelAuth['reported_expected_arrival_at']) ? 'Latest reported arrival: ' . e((string)$activeTravelAuth['reported_expected_arrival_at']) . '.' : 'Report a new estimate if travel is delayed.' ?></p>
+                <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:flex;gap:.5rem;align-items:end;flex-wrap:wrap;margin-bottom:.5rem;">
+                  <input type="hidden" name="action" value="report_travel_eta">
+                  <input type="hidden" name="id" value="<?= (int)$activeJob['id'] ?>">
+                  <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+                  <input type="hidden" name="redirect_to" value="/worker/dashboard.php?booking_id=<?= (int)$activeJob['id'] ?>">
+                  <label style="font-size:.82rem;">Updated minutes remaining<input type="number" class="form-control" name="remaining_minutes" min="1" max="240" required style="width:7rem;"></label>
+                  <button type="submit" class="btn btn-secondary btn-sm">Update arrival estimate</button>
+                </form>
+              <?php endif; ?>
+            <?php endif; ?>
+            <details>
+              <summary class="btn btn-outline-danger btn-sm">Emergency / Safety Withdrawal</summary>
+              <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.5rem;margin-top:.5rem;">
+                <input type="hidden" name="action" value="emergency_withdraw">
+                <input type="hidden" name="id" value="<?= (int)$activeJob['id'] ?>">
+                <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+                <input type="hidden" name="redirect_to" value="/worker/dashboard.php?booking_id=<?= (int)$activeJob['id'] ?>">
+                <label>Emergency / safety reason (min 10 chars)<textarea class="form-control" name="reason" required minlength="10" maxlength="1000" rows="3"></textarea></label>
+                <button type="submit" class="btn btn-danger btn-sm">Confirm Emergency Withdrawal</button>
+              </form>
+            </details>
+          <?php else: ?>
+            <?php if (!$specificTravelElig['can_start']): ?>
+              <p class="active-job-notice" role="status" style="margin:0 0 .5rem;"><?= e($specificTravelElig['reason']) ?></p>
+            <?php elseif ($activeTravelAuth && $activeTravelAuth['status'] === 'requested'): ?>
+              <p role="status" style="margin:0 0 .5rem;font-size:.875rem;color:var(--text-secondary);">
+                Readiness requested (ETA ~<?= (int)$activeTravelAuth['estimated_travel_minutes'] ?> min). Awaiting customer confirmation before departure.
+              </p>
+              <details style="margin-bottom:.5rem;">
+                <summary class="btn btn-ghost btn-sm">Withdraw Readiness Request</summary>
+                <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.5rem;margin-top:.5rem;">
+                  <input type="hidden" name="action" value="withdraw_travel_readiness">
+                  <input type="hidden" name="id" value="<?= (int)$activeJob['id'] ?>">
+                  <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+                  <input type="hidden" name="redirect_to" value="/worker/dashboard.php?booking_id=<?= (int)$activeJob['id'] ?>">
+                  <input type="text" class="form-control" name="reason" required minlength="5" maxlength="500" placeholder="Reason for withdrawing readiness">
+                  <button type="submit" class="btn btn-secondary btn-sm">Withdraw Readiness</button>
+                </form>
+              </details>
+            <?php elseif ($activeTravelAuth && $activeTravelAuth['status'] === 'confirmed' && !$activeReadinessExpired): ?>
+              <p role="status" style="margin:0 0 .5rem;font-size:.875rem;color:var(--color-secondary);font-weight:600;">
+                Customer confirmed readiness (ETA ~<?= (int)$activeTravelAuth['estimated_travel_minutes'] ?> min).
+              </p>
+              <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="margin-bottom:.5rem;">
+                <input type="hidden" name="action" value="start_travel">
+                <input type="hidden" name="id" value="<?= (int)$activeJob['id'] ?>">
+                <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+                <input type="hidden" name="redirect_to" value="/worker/dashboard.php?booking_id=<?= (int)$activeJob['id'] ?>">
+                <button type="submit" class="btn btn-primary active-job-action-btn"><?= svgIcon('map', 16) ?> Start Travel (Depart)</button>
+              </form>
+              <details style="margin-bottom:.5rem;">
+                <summary class="btn btn-ghost btn-sm">Withdraw Readiness</summary>
+                <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.5rem;margin-top:.5rem;">
+                  <input type="hidden" name="action" value="withdraw_travel_readiness">
+                  <input type="hidden" name="id" value="<?= (int)$activeJob['id'] ?>">
+                  <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+                  <input type="hidden" name="redirect_to" value="/worker/dashboard.php?booking_id=<?= (int)$activeJob['id'] ?>">
+                  <input type="text" class="form-control" name="reason" required minlength="5" maxlength="500" placeholder="Reason for withdrawing readiness">
+                  <button type="submit" class="btn btn-secondary btn-sm">Withdraw Readiness</button>
+                </form>
+              </details>
+            <?php else: ?>
+              <?php if ($activeReadinessExpired): ?>
+                <p role="status" style="margin:0 0 .5rem;font-size:.82rem;color:var(--color-warning);">Customer readiness has expired. Request a fresh confirmation before departing.</p>
+              <?php elseif ($activeTravelAuth && in_array($activeTravelAuth['status'], ['invalidated','withdrawn'], true)): ?>
+                <p role="status" style="margin:0 0 .5rem;font-size:.82rem;color:var(--color-warning);">
+                  Previous readiness <?= e($activeTravelAuth['status']) ?>. Request fresh customer readiness before departing.
+                </p>
+              <?php endif; ?>
+              <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:flex;gap:.5rem;flex-wrap:wrap;align-items:end;margin-bottom:.5rem;">
+                <input type="hidden" name="action" value="request_travel_readiness">
+                <input type="hidden" name="id" value="<?= (int)$activeJob['id'] ?>">
+                <input type="hidden" name="travel_request_key" value="<?= e(bin2hex(random_bytes(16))) ?>">
+                <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+                <input type="hidden" name="redirect_to" value="/worker/dashboard.php?booking_id=<?= (int)$activeJob['id'] ?>">
+                <label style="font-size:.82rem;">Est. travel (min)<input type="number" class="form-control" name="estimated_travel_minutes" min="1" max="240" value="30" required style="width:6.5rem;"></label>
+                <button type="submit" class="btn btn-primary btn-sm">Request Customer Readiness</button>
+              </form>
+            <?php endif; ?>
+            <details>
+              <summary class="btn btn-outline-danger btn-sm">Cancel Booking (Pre-departure)</summary>
+              <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.5rem;margin-top:.5rem;">
+                <input type="hidden" name="action" value="cancel">
+                <input type="hidden" name="id" value="<?= (int)$activeJob['id'] ?>">
+                <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+                <input type="hidden" name="redirect_to" value="/worker/dashboard.php?booking_id=<?= (int)$activeJob['id'] ?>">
+                <label>Cancellation reason<textarea class="form-control" name="reason" required minlength="5" maxlength="1000" rows="3"></textarea></label>
+                <button type="submit" class="btn btn-danger btn-sm">Confirm Pre-Departure Cancel</button>
+              </form>
+            </details>
+          <?php endif; ?>
+        </div>
+      <?php endif; ?>
+    <?php elseif ($activeJob && !$activeCancellation): ?>
       <?php if ($activeJob['status'] === 'accepted' && empty($activeJob['travel_started_at'])): ?>
-      <form id="travelStartForm" method="POST" action="<?= BASE_URL ?>/api/booking.php" data-travel-eligible="<?= $travelEligibility['can_start'] ? '1' : '0' ?>" style="display:inline;flex:1 1 auto;">
+      <form id="travelStartForm" method="POST" action="<?= BASE_URL ?>/api/booking.php" data-travel-eligible="<?= $travelEligibility['can_start'] ? '1' : '0' ?>" class="active-job-primary-form">
         <input type="hidden" name="action" value="start_travel"><input type="hidden" name="id" value="<?= $activeJob['id'] ?>"><input type="hidden" name="csrf_token" value="<?= csrf() ?>">
-        <button id="btnStartTravel" type="submit" class="btn btn-primary btn-sm" style="width:100%" <?= !$travelEligibility['can_start'] ? 'disabled' : '' ?> aria-describedby="travelEligibilityMessage">
+        <button id="btnStartTravel" type="submit" class="btn btn-primary active-job-action-btn" <?= !$travelEligibility['can_start'] ? 'disabled' : '' ?> aria-describedby="travelEligibilityMessage">
           <?= svgIcon('map', 16) ?> Continue Travel
         </button>
-        <small id="travelEligibilityMessage" role="status" style="display:block;margin-top:.5rem;color:var(--text-secondary)"><?= e($travelEligibility['reason']) ?></small>
       </form>
-      <?php elseif ($activeJob['status'] === 'accepted' && !empty($activeJob['travel_started_at'])): ?>
-      <div style="flex:1 1 100%;min-width:0">
+      <button type="button" onclick="rescheduleBooking(<?= (int)$activeJob['id'] ?>, '<?= csrf() ?>', '<?= e($activeJob['cancellation_policy_version'] ?? '') ?>')" class="btn btn-warning active-job-action-btn btn-booking-reschedule">
+        <?= svgIcon('calendar', 16) ?> Propose another time
+      </button>
+      <?php elseif ($activeJob['status'] === 'reschedule_requested'): ?>
+      <div class="active-job-flow-area">
+        <div class="alert alert-warning" role="status" style="margin:0;">
+          <?php if (($activeJob['reschedule_requested_by'] ?? 'worker') === 'customer'): ?>
+            <strong>Customer proposed a replacement appointment.</strong> Proposed: <strong><?= date('M d, Y · g:i A', strtotime($activeJob['proposed_time'])) ?></strong> (Asia/Manila). Your current confirmed time and agreed price remain effective until you accept.
+          <?php else: ?>
+            <strong>Your reschedule proposal is awaiting the customer.</strong> Proposed: <strong><?= date('M d, Y · g:i A', strtotime($activeJob['proposed_time'])) ?></strong> (Asia/Manila). The original appointment and agreed pricing remain effective until accepted.
+          <?php endif; ?>
+        </div>
+        <?php if (($activeJob['reschedule_requested_by'] ?? 'worker') === 'customer'): ?>
+          <div style="display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.65rem">
+            <form method="POST" action="<?= e(BASE_URL) ?>/api/booking.php">
+              <input type="hidden" name="action" value="accept_reschedule"><input type="hidden" name="id" value="<?= (int)$activeJob['id'] ?>"><input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+              <button type="submit" class="btn btn-primary btn-sm">Accept replacement (recheck availability)</button>
+            </form>
+            <form method="POST" action="<?= e(BASE_URL) ?>/api/booking.php">
+              <input type="hidden" name="action" value="reject_reschedule"><input type="hidden" name="id" value="<?= (int)$activeJob['id'] ?>"><input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+              <button type="submit" class="btn btn-ghost btn-sm">Reject proposal</button>
+            </form>
+          </div>
+        <?php endif; ?>
+      </div>
+      <?php elseif (($activeJob['status'] === 'accepted' && !empty($activeJob['travel_started_at'])) || $canRequestArrivalRecovery): ?>
+      <div class="active-job-flow-area">
+      <?php if (!$canRequestArrivalRecovery): ?>
       <form id="arrivalGpsForm" method="POST" action="<?= BASE_URL ?>/api/booking.php" data-travel-session="<?= (int)$activeJob['travel_started_at_ms'] ?>" style="display:block">
         <input type="hidden" name="action" value="mark_arrived"><input type="hidden" name="id" value="<?= (int)$activeJob['id'] ?>"><input type="hidden" name="csrf_token" value="<?= csrf() ?>">
-        <button type="submit" class="btn btn-primary btn-sm" style="width:100%" <?= !$activeTravelBookingId ? 'disabled' : '' ?>>
+        <button type="submit" class="btn btn-primary active-job-action-btn" <?= !$activeTravelBookingId ? 'disabled' : '' ?>>
           <?= svgIcon('checkmark', 16) ?> I've Arrived
         </button>
       </form>
       <p id="arrivalFeedback" role="status" style="color:var(--text-secondary);font-size:.875rem;margin:.5rem 0">GPS will verify arrival at the confirmed destination. If unavailable, request manual confirmation below.</p>
-      <?php if (($arrivalRequest['status'] ?? '') === 'pending'): ?>
-        <p id="arrivalPending" role="status">Pending Confirmation — waiting for the customer or administrator. Start Work remains unavailable.</p>
+      <?php elseif (!$arrivalPending): ?>
+        <p role="status">Arrival evidence is missing. Ask the customer to confirm arrival before starting work.</p>
+      <?php endif; ?>
+      <?php if ($arrivalPending): ?>
+        <p id="arrivalPending" role="status">Waiting for the customer to confirm you are at the service address. Ask them to open the arrival request on their dashboard. You can’t start work until arrival is confirmed.</p>
       <?php elseif (empty($activeJob['proposed_time'])): ?>
-        <?php if (($arrivalRequest['status'] ?? '') === 'rejected'): ?><p role="status">Arrival was not confirmed. Retry GPS or submit a new request. <?= e($arrivalRequest['resolution_reason'] ?? '') ?></p><?php endif; ?>
-        <details id="manualArrivalDetails"><summary>Request Manual Confirmation</summary>
+        <?php if (($arrivalRequest['status'] ?? '') === 'rejected'): ?><p role="status">Arrival was not confirmed. Contact the customer or submit a new request. <?= e($arrivalRequest['resolution_reason'] ?? '') ?></p><?php endif; ?>
+        <details id="manualArrivalDetails"><summary>Ask the customer to confirm arrival</summary>
+        <p>Use this when you are at the service address but GPS cannot verify arrival.</p>
         <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.5rem;margin-top:.5rem">
           <input type="hidden" name="action" value="request_manual_arrival"><input type="hidden" name="id" value="<?= (int)$activeJob['id'] ?>"><input type="hidden" name="csrf_token" value="<?= csrf() ?>">
-          <label>Why confirmation is needed<textarea class="form-control" name="reason" required minlength="10" maxlength="2000" rows="2"></textarea></label>
-          <label>GPS or destination problem<textarea class="form-control" name="gps_failure_details" required minlength="5" maxlength="2000" rows="2"></textarea></label>
-          <button class="btn btn-secondary btn-sm" type="submit" data-confirm="Request independent arrival confirmation? This does not start work.">Send confirmation request</button>
+          <label>Why confirmation is needed<textarea class="form-control" name="reason" required minlength="10" maxlength="2000" rows="3"></textarea></label>
+          <label>GPS or destination problem<textarea class="form-control" name="gps_failure_details" required minlength="5" maxlength="2000" rows="3"></textarea></label>
+          <button class="btn btn-secondary btn-sm" type="submit" data-confirm="Send an arrival request to the customer? Work stays blocked until arrival is confirmed.">Send confirmation request</button>
         </form></details>
       <?php else: ?><p>Resolve the rescheduling proposal before confirming arrival.</p><?php endif; ?>
       </div>
       <?php elseif ($activeJob['status'] === 'arrived'): ?>
-      <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:inline;flex:1 1 auto;">
+      <form method="POST" action="<?= BASE_URL ?>/api/booking.php" class="active-job-primary-form">
         <input type="hidden" name="action" value="start"><input type="hidden" name="id" value="<?= $activeJob['id'] ?>"><input type="hidden" name="csrf_token" value="<?= csrf() ?>">
-        <button type="submit" class="btn btn-primary btn-sm" style="width:100%" data-confirm="Start service now?" <?= !$canStartWork ? 'disabled' : '' ?>>
+        <button type="submit" class="btn btn-primary active-job-action-btn" data-confirm="Start service now?" <?= !$canStartWork ? 'disabled' : '' ?>>
           <?= svgIcon('wrench', 16) ?> Start Work
         </button>
-        <small role="status"><?= $canStartWork ? 'Arrival confirmed by ' . (($activeJob['arrival_method'] ?? '') === 'gps' ? 'GPS.' : 'customer or administrator.') : 'Arrival evidence is missing. Contact support before starting work.' ?></small>
       </form>
       <?php elseif ($activeJob['status'] === 'in_progress'): ?>
-      <div id="completionArea" style="width:100%">
-        <button type="button" id="photoUploadBox" aria-controls="proofInput" onclick="document.getElementById('proofInput').click()" style="display:block;width:100%;font:inherit;color:inherit;cursor:pointer;border:2px dashed var(--border);border-radius:var(--radius-md);padding:1.5rem;text-align:center;transition:all .2s;background:var(--bg-secondary)">
+      <div id="completionArea" class="active-job-flow-area">
+        <button type="button" id="photoUploadBox" aria-controls="proofInput" onclick="document.getElementById('proofInput').click()" style="display:block;width:100%;font:inherit;color:inherit;cursor:pointer;border:2px dashed var(--border);border-radius:var(--radius-md);padding:1.5rem;text-align:center;transition:background-color .2s,border-color .2s;background:var(--bg-secondary)">
           <div style="font-size:.875rem;font-weight:600;color:var(--text-primary);margin-bottom:.25rem">Upload Photo of Finished Work</div>
-          <div style="font-size:.75rem;color:var(--text-muted)">Tap to select photo proof before completing</div>
+          <div style="font-size:.75rem;color:var(--text-muted)">Tap to take or select photo proof before completing</div>
         </button>
         <div id="photoPreview" style="display:none;margin-top:.75rem">
           <div style="position:relative;border-radius:var(--radius-md);overflow:hidden;border:1px solid var(--border)">
-            <img id="photoPreviewImg" src="" style="width:100%;height:180px;object-fit:cover;" alt="Proof Preview">
-            <button type="button" onclick="removePhoto()" style="position:absolute;top:.5rem;right:.5rem;background:rgba(0,0,0,.6);border:none;border-radius:50%;width:28px;height:28px;color:#fff;">✕</button>
+            <img id="photoPreviewImg" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'/%3E" style="width:100%;height:180px;object-fit:cover;" alt="Proof Preview">
+            <button type="button" onclick="removePhoto()" aria-label="Remove photo proof" style="position:absolute;top:.5rem;right:.5rem;background:rgba(0,0,0,.75);border:none;border-radius:50%;width:44px;height:44px;color:#fff;display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:1.1rem;">✕</button>
           </div>
-          <p id="photoFileName" style="font-size:.8rem;overflow-wrap:anywhere;margin-top:.5rem"></p>
+          <p id="photoFileName" style="font-size:.875rem;overflow-wrap:anywhere;margin-top:.5rem;color:var(--text-secondary);"></p>
         </div>
-        <input type="file" id="proofInput" name="proof_image" accept="image/*" style="display:none" form="completeForm" onchange="handlePhotoSelection(this)">
+        <input type="file" id="proofInput" name="proof_image" accept="image/jpeg,image/png,image/webp" capture="environment" style="display:none" form="completeForm" onchange="handlePhotoSelection(this)">
         <form method="POST" action="<?= BASE_URL ?>/api/booking.php" id="completeForm" style="display:none;margin-top:.75rem" enctype="multipart/form-data">
           <input type="hidden" name="action" value="complete"><input type="hidden" name="id" value="<?= $activeJob['id'] ?>"><input type="hidden" name="csrf_token" value="<?= csrf() ?>">
-          <button type="submit" class="btn btn-secondary btn-sm" style="width:100%" data-confirm="Complete this job and finalize its recorded labor billing?"><?= svgIcon('checkmark', 16) ?> Complete Job</button>
+          <button type="submit" class="btn btn-secondary active-job-action-btn" style="width:100%" data-confirm="Mark the work complete? Discuss any additional time and compensation directly with the customer."><?= svgIcon('checkmark', 16) ?> Complete Job</button>
         </form>
       </div>
       <?php endif; ?>
 
-      <?php if ($activeJob['status'] === 'accepted'): ?>
-      <button type="button" onclick="cancelAcceptedBooking(<?= (int)$activeJob['id'] ?>, '<?= csrf() ?>')" class="btn btn-danger btn-sm">
+      <?php if ($activeJob['status'] === 'accepted' && !BookingCancellation::isGoverned($activeJob)): ?>
+      <button type="button" onclick="cancelAcceptedBooking(<?= (int)$activeJob['id'] ?>, '<?= csrf() ?>')" class="btn btn-outline-danger active-job-action-btn btn-cancel-booking">
         <?= svgIcon('x-mark', 14) ?> Cancel Booking
       </button>
       <?php endif; ?>
     <?php endif; ?>
   </div>
+
+  <?php if ($activeJob && !$activeJobIsSpecificQuote && $activeJob['status'] === 'accepted' && empty($activeJob['travel_started_at'])): ?>
+  <div id="travelEligibilityMessage" class="active-job-notice" role="status">
+    <?= svgIcon('calendar', 14) ?> <span><?= e($travelEligibility['reason']) ?></span>
+  </div>
+  <?php elseif ($activeJob && $activeJob['status'] === 'arrived'): ?>
+  <div class="active-job-notice" role="status">
+    <?= svgIcon('checkmark', 14) ?> <span><?= $canStartWork ? 'Arrival confirmed by ' . (($activeJob['arrival_method'] ?? '') === 'gps' ? 'GPS.' : 'manual confirmation.') : 'Finish your other active job before starting this one.' ?></span>
+  </div>
+  <?php endif; ?>
 </div>
 
-<!-- Idle Dashboard Widgets (hidden while an active job is underway) -->
-<div id="idleDashboardWidgets" class="<?= $activeJob ? 'is-hidden' : '' ?>">
+<?php if ($activeJob && !$activeJobIsSpecificQuote) renderBookingCancellation($pdo, $activeJob, 'worker', (int)$user['id'], $activeCancellation); ?>
 
+<!-- Idle Dashboard Widgets (hidden while an active job is underway) -->
+<div id="workerRequestListHome" class="role-worker-requests <?= ($pendingBookings || $pendingQuoteCount) ? '' : 'is-empty' ?> <?= (!$pendingBookings && $pendingQuoteCount) ? 'has-quote-only' : '' ?>">
+  <?php if ($pendingQuoteCount): ?>
+  <section class="card worker-quote-preview" id="worker-quote-preview" aria-labelledby="workerQuotePreviewTitle">
+    <div class="flex-between"><div><h2 id="workerQuotePreviewTitle">Quotation requests <span class="badge badge-warning"><?= $pendingQuoteCount ?></span></h2><p>Review the requested scope before publishing a fixed or unit-based itemized offer.</p></div><a href="<?= BASE_URL ?>/quotation_requests.php" class="btn btn-outline btn-sm">All requests</a></div>
+    <div class="worker-quote-preview-list">
+      <?php foreach ($pendingQuotePreview as $quoteRequest): ?>
+      <article class="worker-quote-preview-row">
+        <div><strong>#<?= (int)$quoteRequest['id'] ?> · <?= e($quoteRequest['service_name']) ?></strong><span><?= e($quoteRequest['customer_name']) ?> · <?= e(date('M j, Y · g:i A', strtotime($quoteRequest['scheduled_at']))) ?></span></div>
+        <a href="<?= BASE_URL ?>/quotation_requests.php?id=<?= (int)$quoteRequest['id'] ?>" class="btn btn-primary btn-sm">Send quote</a>
+      </article>
+      <?php endforeach; ?>
+    </div>
+  </section>
+  <?php endif; ?>
+  <div id="workerRequestList" tabindex="-1"><?= renderWorkerRequestList($pendingBookings) ?></div>
+</div>
+<?php if (!$onboarding['ready']) include __DIR__.'/../includes/worker_setup_panel.php'; ?>
 <!-- KPI Cards -->
+<details open class="role-dashboard-details role-worker-performance">
+  <summary>Performance snapshot <span>Historical outcomes</span></summary>
 <div class="kpi-grid">
   <div class="kpi-card">
     <div class="kpi-info">
@@ -378,13 +1029,23 @@ window.FIXITPRO_SERVER_NOW_MS = <?= (int)floor(microtime(true) * 1000) ?>;
     </div>
     <div class="kpi-icon purple"><?= svgIcon('star', 28, 'icon-md') ?></div>
   </div>
+  <?php if ($paymentInstalled): ?>
+  <div class="kpi-card">
+    <div class="kpi-info">
+      <span class="kpi-label">Total Mutually Acknowledged Cash Earnings</span>
+      <span class="kpi-value payment-money">₱<?= number_format($paymentSummary['confirmed_total'], 2) ?></span>
+      <span class="kpi-change up">
+        <?= (int)$paymentSummary['confirmed_count'] ?> customer-confirmed <?= (int)$paymentSummary['confirmed_count'] === 1 ? 'payment' : 'payments' ?>
+      </span>
+    </div>
+    <div class="kpi-icon green"><?= svgIcon('money', 24, 'icon-md') ?></div>
+  </div>
+  <?php endif; ?>
 </div>
+</details>
 
-<div style="display:flex;gap:.75rem;flex-wrap:wrap;margin:.25rem 0 1rem">
-  <a href="<?= BASE_URL ?>/worker/profile.php" class="btn btn-ghost btn-sm">Manage profile, services &amp; prices</a>
-  <a href="<?= BASE_URL ?>/worker/verification.php" class="btn btn-ghost btn-sm">Verification</a>
-  <a href="<?= BASE_URL ?>/worker/calendar.php" class="btn btn-ghost btn-sm">Schedule &amp; availability</a>
-</div>
+<div id="idleDashboardWidgets" class="<?= $activeJob ? 'is-hidden' : '' ?>">
+<?php if (empty($user['is_verified'])): ?><div class="worker-quick-nav" aria-label="Account setup"><a href="<?= BASE_URL ?>/worker/profile.php#identity-verification" class="worker-quick-link"><?= svgIcon('shield', 14) ?> <span>Continue identity verification</span></a></div><?php endif; ?>
 
 <div id="pendingRequestNotice" class="alert alert-warning alert-persistent" role="status" <?= !$pendingBookings ? 'hidden' : '' ?>>
   <span id="pendingRequestNoticeCount"><?= count($pendingBookings) ?></span> booking requests waiting for your response.
@@ -392,14 +1053,19 @@ window.FIXITPRO_SERVER_NOW_MS = <?= (int)floor(microtime(true) * 1000) ?>;
 </div>
 
 </div><!-- /#idleDashboardWidgets; appointments remain available during an active job -->
-<section class="card mb-3" aria-labelledby="today-title">
+<section class="card mb-3" aria-labelledby="schedule-title">
   <div class="flex-between mb-2">
-    <h3 id="today-title">Today's Appointments <span class="badge badge-neutral"><?= count($todayBookings) ?></span></h3>
+    <h2 id="schedule-title">Schedule</h2>
+    <a href="<?= BASE_URL ?>/worker/calendar.php" class="btn btn-ghost btn-sm">Open schedule</a>
   </div>
-  <?php if (!$todayBookings): ?>
-  <p style="margin:0;color:var(--text-muted)">No confirmed appointments scheduled for today.</p>
+  <?php if (!$todayBookings && !$upcomingBookings): ?>
+  <p style="margin:0;color:var(--text-muted)">No confirmed appointments scheduled yet.</p>
   <?php else: ?>
-  <div style="display:flex;flex-direction:column;gap:.75rem">
+  <?php if ($todayBookings): ?>
+  <div class="flex-between mb-2">
+    <h3 id="today-title">Today <span class="badge badge-neutral"><?= count($todayBookings) ?></span></h3>
+  </div>
+  <div class="worker-job-list">
     <?php foreach ($todayBookings as $appointment): ?>
     <?php
       $appointmentDestination = isset($appointment['lat'], $appointment['lng'])
@@ -408,59 +1074,169 @@ window.FIXITPRO_SERVER_NOW_MS = <?= (int)floor(microtime(true) * 1000) ?>;
           : $appointment['address'] . ', Bacolod City';
       $appointmentMapUrl = 'https://www.google.com/maps/dir/?api=1&destination=' . rawurlencode($appointmentDestination);
     ?>
-    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:1rem;flex-wrap:wrap;padding:.75rem 0;border-top:1px solid var(--border)">
+    <div class="worker-job-item">
       <div>
-        <strong><?= date('g:i A', strtotime($appointment['scheduled_at'])) ?> · <?= e($appointment['cat_name']) ?></strong>
-        <div style="font-size:.875rem;color:var(--text-secondary)"><?= e($appointment['customer_name']) ?> · <?= e($appointment['address']) ?></div>
-        <?php if (!empty($appointment['customer_phone'])): ?><a href="tel:<?= e($appointment['customer_phone']) ?>" style="font-size:.875rem">Call <?= e($appointment['customer_phone']) ?></a><?php endif; ?>
+        <div class="worker-job-time-service"><span class="worker-job-time"><?= date('g:i A', strtotime($appointment['scheduled_at'])) ?></span><span class="worker-job-dot">·</span><span class="worker-job-service"><?= e($appointment['cat_name']) ?></span></div>
+        <div class="worker-job-customer-addr"><span class="worker-job-customer"><?= e($appointment['customer_name']) ?></span><span class="worker-job-dot">·</span><span class="worker-job-addr"><?= e($appointment['address']) ?></span></div>
+        <?php if (!empty($appointment['customer_phone'])): ?><a href="tel:<?= e($appointment['customer_phone']) ?>" class="worker-job-phone" style="font-variant-numeric:tabular-nums;" title="Call <?= e($appointment['customer_phone']) ?>"><span><?= e($appointment['customer_phone']) ?></span></a><?php endif; ?>
       </div>
-      <div style="display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;max-width:100%">
+      <div class="worker-job-actions">
         <span data-status="<?= e($appointment['status']) ?>"><?= e(ucwords(str_replace('_', ' ', $appointment['status']))) ?></span>
         <a href="<?= e($appointmentMapUrl) ?>" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm">Open route ↗</a>
-        <a href="<?= BASE_URL ?>/worker/dashboard.php?booking_id=<?= (int)$appointment['id'] ?>#activeJobHandoffSection" class="btn btn-ghost btn-sm">Manage job</a>
-        <button type="button" onclick="fileComplaint(<?= (int)$appointment['id'] ?>, '<?= e(addslashes($appointment['cat_name'])) ?>')" class="btn btn-ghost btn-sm" style="color:var(--color-danger);border:1px solid var(--border);" title="Report Dispute / Customer Issue">
-          <?= svgIcon('alert', 12) ?> Dispute
-        </button>
+        <?php if (($appointment['booking_model'] ?? 'legacy_hourly') === 'specific_quote'): ?>
+          <?php if (BookingPricing::specificQuoteEnabled($pdo) || !empty($appointment['has_quotations']) || $appointment['accepted_quotation_id'] !== null): ?>
+            <a href="<?= BASE_URL ?>/quotation_requests.php?id=<?= (int)$appointment['id'] ?>" class="btn btn-primary btn-sm"><?= BookingPricing::specificQuoteEnabled($pdo) ? 'Manage quotation' : 'View quotation' ?></a>
+          <?php endif; ?>
+        <?php else: ?>
+          <a href="<?= BASE_URL ?>/worker/dashboard.php?booking_id=<?= (int)$appointment['id'] ?>#activeJobHandoffSection" class="btn btn-ghost btn-sm">Manage job</a>
+          <?php if ($appointment['status'] === 'accepted'): ?>
+          <button type="button" onclick="rescheduleBooking(<?= (int)$appointment['id'] ?>, '<?= csrf() ?>', '<?= e($appointment['cancellation_policy_version'] ?? '') ?>')" class="btn btn-ghost btn-sm">Reschedule</button>
+          <?php endif; ?>
+          <button type="button" onclick="fileComplaint(<?= (int)$appointment['id'] ?>, '<?= e(addslashes($appointment['cat_name'])) ?>', <?= (($appointment['booking_model'] ?? 'legacy_hourly') === 'specific_quote') ? 'true' : 'false' ?>)" class="btn btn-ghost btn-sm btn-dispute" title="Report Dispute / Customer Issue">
+            <?= svgIcon('alert', 12) ?> Dispute
+          </button>
+        <?php endif; ?>
       </div>
     </div>
     <?php endforeach; ?>
   </div>
   <?php endif; ?>
-</section>
-
-
-
-<section class="card mb-3" aria-labelledby="upcoming-title">
+  <?php if ($upcomingBookings): ?>
   <div class="flex-between mb-2">
-    <h3 id="upcoming-title">Upcoming Jobs <span class="badge badge-neutral"><?= count($upcomingBookings) ?></span></h3>
-    <a href="<?= BASE_URL ?>/worker/calendar.php" class="btn btn-ghost btn-sm">Open schedule</a>
+    <h3 id="upcoming-title">Upcoming <span class="badge badge-neutral"><?= count($upcomingBookings) ?></span></h3>
   </div>
-  <?php if (!$upcomingBookings): ?>
-  <p style="margin:0;color:var(--text-muted)">No confirmed future jobs yet.</p>
-  <?php else: ?>
-  <div style="display:flex;flex-direction:column;gap:.65rem">
+  <div class="worker-job-list">
     <?php foreach ($upcomingBookings as $job): ?>
-    <div id="booking-<?= (int)$job['id'] ?>" style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;padding:.65rem 0;border-top:1px solid var(--border)">
+    <div id="booking-<?= (int)$job['id'] ?>" class="worker-job-item">
       <div>
-        <strong><?= date('D, M j · g:i A', strtotime($job['scheduled_at'])) ?> · <?= e($job['cat_name']) ?></strong>
-        <div style="font-size:.875rem;color:var(--text-secondary)"><?= e($job['customer_name']) ?> · <?= e($job['address']) ?></div>
+        <div class="worker-job-time-service"><span class="worker-job-time"><?= date('D, M j · g:i A', strtotime($job['scheduled_at'])) ?></span><span class="worker-job-dot">·</span><span class="worker-job-service"><?= e($job['cat_name']) ?></span></div>
+        <div class="worker-job-customer-addr"><span class="worker-job-customer"><?= e($job['customer_name']) ?></span><span class="worker-job-dot">·</span><span class="worker-job-addr"><?= e($job['address']) ?></span></div>
       </div>
-      <div style="display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;max-width:100%">
+      <div class="worker-job-actions">
         <span data-status="<?= e($job['status']) ?>"><?= e(ucwords(str_replace('_', ' ', $job['status']))) ?></span>
         <a href="<?= BASE_URL ?>/chat.php?booking_id=<?= (int)$job['id'] ?>" class="btn btn-ghost btn-sm">Message</a>
-        <a href="<?= BASE_URL ?>/worker/dashboard.php?booking_id=<?= (int)$job['id'] ?>#activeJobHandoffSection" class="btn btn-ghost btn-sm">Manage job</a>
-        <button type="button" onclick="fileComplaint(<?= (int)$job['id'] ?>, '<?= e(addslashes($job['cat_name'])) ?>')" class="btn btn-ghost btn-sm" style="color:var(--color-danger);border:1px solid var(--border);" title="Report Dispute / Customer Issue">
-          <?= svgIcon('alert', 12) ?> Dispute
-        </button>
+        <?php if (($job['booking_model'] ?? 'legacy_hourly') === 'specific_quote'): ?>
+          <?php if (BookingPricing::specificQuoteEnabled($pdo) || !empty($job['has_quotations']) || $job['accepted_quotation_id'] !== null): ?>
+            <a href="<?= BASE_URL ?>/quotation_requests.php?id=<?= (int)$job['id'] ?>" class="btn btn-primary btn-sm"><?= BookingPricing::specificQuoteEnabled($pdo) ? 'Manage quotation' : 'View quotation' ?></a>
+          <?php endif; ?>
+        <?php else: ?>
+          <a href="<?= BASE_URL ?>/worker/dashboard.php?booking_id=<?= (int)$job['id'] ?>#activeJobHandoffSection" class="btn btn-ghost btn-sm">Manage job</a>
+          <?php if ($job['status'] === 'accepted'): ?>
+          <button type="button" onclick="rescheduleBooking(<?= (int)$job['id'] ?>, '<?= csrf() ?>', '<?= e($job['cancellation_policy_version'] ?? '') ?>')" class="btn btn-ghost btn-sm">Reschedule</button>
+          <?php endif; ?>
+          <button type="button" onclick="fileComplaint(<?= (int)$job['id'] ?>, '<?= e(addslashes($job['cat_name'])) ?>', <?= (($job['booking_model'] ?? 'legacy_hourly') === 'specific_quote') ? 'true' : 'false' ?>)" class="btn btn-ghost btn-sm btn-dispute" title="Report Dispute / Customer Issue">
+            <?= svgIcon('alert', 12) ?> Dispute
+          </button>
+        <?php endif; ?>
       </div>
     </div>
     <?php endforeach; ?>
   </div>
   <?php endif; ?>
+  <?php endif; ?>
 </section>
 
+<?php if ($paymentInstalled): ?>
+<section class="card mb-3" id="pending-cash-acknowledgments" aria-labelledby="pending-cash-title">
+  <div class="flex-between mb-2" style="gap:.75rem;flex-wrap:wrap;">
+    <h2 id="pending-cash-title" class="worker-section-title" style="margin:0;">
+      Pending Cash Acknowledgments <span class="badge badge-neutral"><?= $pendingCashActionCount ?></span>
+    </h2>
+    <a href="<?= BASE_URL ?>/worker/reports.php#completed-jobs" class="btn btn-ghost btn-sm">All completed jobs</a>
+  </div>
+  <?php if ($pendingCashActionCount === 0): ?>
+    <p style="margin:0;color:var(--text-muted)">All completed jobs have customer-confirmed cash acknowledgments.</p>
+  <?php else: ?>
+    <?php if ($pendingCashActionCount > count($pendingPaymentJobs)): ?>
+      <p style="margin:0 0 .75rem;color:var(--text-muted)">Showing the 5 most recent of <?= $pendingCashActionCount ?> pending cash actions.</p>
+    <?php endif; ?>
+    <div>
+      <?php foreach ($pendingPaymentJobs as $pj):
+        $pjBooking = [
+          'id' => (int)$pj['booking_id'],
+          'status' => 'completed',
+          'service_name' => $pj['service_name'],
+          'customer_name' => $pj['customer_name'],
+          'estimated_labor_cost' => $pj['estimated_labor_cost'],
+        ];
+        $pjPayment = $pj['payment_id'] ? [
+          'id' => $pj['payment_id'],
+          'status' => $pj['payment_status'],
+          'reported_amount' => $pj['reported_amount'],
+          'confirmed_amount' => null,
+          'worker_note' => $pj['worker_note'],
+          'version' => $pj['version'],
+          'worker_submitted_at' => $pj['worker_submitted_at'],
+          'customer_responded_at' => null,
+          'complaint_id' => $pj['complaint_id'],
+          'complaint_status' => $pj['complaint_status'],
+        ] : null;
+        $pjLabel = !$pjPayment
+          ? 'Record Cash Payment'
+          : ($pj['payment_status'] === 'disputed' ? 'View Disputed Record' : ($pj['payment_status'] === 'pending_customer' ? 'Update Cash Payment' : 'Record Cash Payment'));
+        $pjBtnClass = $pjPayment ? 'btn btn-sm btn-outline' : 'btn btn-sm btn-primary';
+      ?>
+      <div class="worker-payment-list-item" id="pending-payment-booking-<?= (int)$pj['booking_id'] ?>">
+        <div>
+          <strong>Booking #<?= (int)$pj['booking_id'] ?> · <?= e($pj['service_name']) ?></strong>
+          <div style="font-size:.875rem;color:var(--text-secondary);">
+            <?= e($pj['customer_name']) ?> · Completed <?= e(date('M j, Y', strtotime((string)($pj['completed_at'] ?? $pj['updated_at'])))) ?>
+          </div>
+          <div class="worker-payment-item-amounts">
+            <?php if ($pj['reported_amount'] !== null): ?>
+              Reported cash: <strong class="payment-money" style="color:var(--text-primary);">₱<?= number_format((float)$pj['reported_amount'], 2) ?></strong>
+            <?php elseif ($pj['payment_status'] === 'not_received'): ?>
+              Marked as cash payment not yet received
+            <?php else: ?>
+              No cash report recorded yet
+            <?php endif; ?>
+            <?php if ($pj['estimated_labor_cost'] !== null): ?>
+              · <span class="payment-money">Est. ₱<?= number_format((float)$pj['estimated_labor_cost'], 2) ?></span>
+            <?php endif; ?>
+          </div>
+        </div>
+        <div class="worker-payment-list-actions">
+          <?= paymentStatusBadge($pj['payment_status'] ?? null) ?>
+          <?php renderWorkerPaymentModal($pdo, $pjBooking, $pjPayment, '/worker/dashboard.php#pending-cash-acknowledgments', $pjLabel, $pjBtnClass); ?>
+        </div>
+      </div>
+      <?php endforeach; ?>
+    </div>
+  <?php endif; ?>
+</section>
 
-<div id="workerRequestList"><?= renderWorkerRequestList($pendingBookings) ?></div>
+<details class="role-dashboard-details role-worker-earnings" data-motion-disclosure>
+  <summary>Recent cash earnings <span><?= count($recentEarningsHistory) ?> confirmed <?= count($recentEarningsHistory) === 1 ? 'record' : 'records' ?></span></summary>
+<div class="motion-disclosure-shell">
+<section class="card mb-3" id="recent-cash-earnings" aria-labelledby="recent-earnings-title">
+  <div class="flex-between mb-2" style="gap:.75rem;flex-wrap:wrap;">
+    <h2 id="recent-earnings-title" class="worker-section-title" style="margin:0;">Recent Cash Earnings History</h2>
+    <a href="<?= BASE_URL ?>/worker/reports.php#earnings-history" class="btn btn-ghost btn-sm">Complete earnings history</a>
+  </div>
+  <?php if (!$recentEarningsHistory): ?>
+    <p style="margin:0;color:var(--text-muted)">No mutually acknowledged cash earnings yet. Earnings appear here only after the customer confirms your reported cash amount.</p>
+  <?php else: ?>
+    <div>
+      <?php foreach ($recentEarningsHistory as $eh): ?>
+      <div class="worker-payment-list-item">
+        <div>
+          <strong>Booking #<?= (int)$eh['booking_id'] ?> · <?= e($eh['service_name']) ?></strong>
+          <div style="font-size:.875rem;color:var(--text-secondary);">
+            <?= e($eh['customer_name']) ?> · Confirmed <?= e(date('M j, Y g:i A', strtotime((string)$eh['customer_responded_at']))) ?>
+          </div>
+        </div>
+        <div class="worker-payment-list-actions">
+          <?= paymentStatusBadge($eh['status']) ?>
+          <strong class="payment-money" style="font-size:1rem;color:var(--text-primary);">₱<?= number_format((float)$eh['confirmed_amount'], 2) ?></strong>
+        </div>
+      </div>
+      <?php endforeach; ?>
+    </div>
+  <?php endif; ?>
+</section>
+</div>
+</details>
+<?php endif; ?>
 
 <script src="<?= BASE_URL ?>/assets/js/worker_location.js?v=<?= filemtime(__DIR__ . '/../assets/js/worker_location.js') ?>"></script>
 <script>
@@ -476,9 +1252,10 @@ window.FixItWorkerGPS = FixItWorkerLocation.start({
   bookingId: <?= $activeTravelBookingId ?>,
   travelSessionMs: <?= $activeTravelBookingId ? (int)$activeJob['travel_started_at_ms'] : 0 ?>,
   enabled: <?= json_encode($activeTravelBookingId > 0) ?>,
-  disabledMessage: <?= json_encode($activeJob && in_array($activeJob['status'], ['arrived','in_progress'], true) ? 'Travel location sharing has ended after arrival confirmation.' : 'Location sharing starts only after authorized travel.') ?>,
-  intervalMs: <?= LOCATION_POLL_INTERVAL * 1000 ?>,
+  disabledMessage: <?= json_encode($activeCancellation ? 'Location sharing is paused during cancellation review.' : ($canRequestArrivalRecovery ? 'Travel location sharing is off while arrival is unconfirmed.' : ($activeJob && in_array($activeJob['status'], ['arrived','in_progress'], true) ? 'Travel location sharing has ended.' : 'Location sharing starts only after authorized travel.'))) ?>,
+  intervalMs: 4000,
   endpoint: <?= json_encode(BASE_URL . '/api/geofence.php') ?>,
+  statusEndpoint: <?= json_encode(BASE_URL . '/api/booking_status.php') ?>,
   csrf: <?= json_encode(csrf()) ?>,
   maxAccuracy: <?= MAX_ARRIVAL_ACCURACY_METERS ?>,
   maxAgeMs: 60000,
@@ -512,6 +1289,7 @@ if (activeJobId > 0) {
       if (<?= $activeTravelBookingId ?> > 0 && (!result.tracking_eligible || result.travel_started_at_ms !== <?= $activeTravelBookingId ? (int)$activeJob['travel_started_at_ms'] : 0 ?>)) {
         window.FixItWorkerGPS?.stop('This travel session ended. Open another booking explicitly to start its location sharing.');
       }
+      if (Boolean(result.cancellation_hold) !== <?= $activeCancellation ? 'true' : 'false' ?>) { window.location.reload(); return; }
       if (result.arrival_request_state !== <?= json_encode($arrivalRequestState) ?>) { window.location.reload(); return; }
       if (typeof result.travel_can_start === 'boolean' && result.travel_can_start !== <?= json_encode($travelEligibility['can_start']) ?>) {
         window.location.reload(); return;
@@ -551,19 +1329,21 @@ if (activeJobId > 0) {
 }
 
 // Reschedule Booking
-async function rescheduleBooking(id, csrf) {
+async function rescheduleBooking(id, csrf, version) {
+    const agreement = await confirmWorkerCancellationPolicy(version);
+    if (!agreement) return;
     const minDate = '<?= date('Y-m-d') ?>';
-    const maxDate = '<?= date('Y-m-d', strtotime('+30 days')) ?>';
+    const maxDate = '<?= (defined('BOOKING_MAX_HORIZON_DAYS') && (int)BOOKING_MAX_HORIZON_DAYS > 0) ? date('Y-m-d', strtotime('+' . (int)BOOKING_MAX_HORIZON_DAYS . ' days')) : '' ?>';
     const { value: datetime } = await SwalDark.fire({
         title: 'Propose Reschedule',
         html: `
             <div style="margin-bottom:12px;text-align:left;font-size:0.875rem;color:var(--text-secondary);">
-                Select a standard start time to propose to the customer. The booking's original selected work duration will be preserved:
+                Select a 30-minute start time to propose to the customer. The booking's original selected work duration will be preserved:
             </div>
             <div style="display:flex;flex-direction:column;gap:10px;text-align:left;">
                 <div>
                     <label style="font-size:0.75rem;font-weight:600;text-transform:uppercase;color:var(--text-muted);display:block;margin-bottom:4px;">Date</label>
-                    <input type="date" id="resched-date" class="form-control" min="${minDate}" max="${maxDate}" value="${minDate}">
+                    <input type="date" id="resched-date" class="form-control" min="${minDate}"${maxDate ? ` max="${maxDate}"` : ''} value="${minDate}">
                 </div>
                 <div>
                     <label style="font-size:0.75rem;font-weight:600;text-transform:uppercase;color:var(--text-muted);display:block;margin-bottom:4px;">Standard Start Time</label>
@@ -597,14 +1377,17 @@ async function rescheduleBooking(id, csrf) {
         form.method = 'POST';
         form.action = '<?= BASE_URL ?>/api/booking.php';
         form.innerHTML = `<input type="hidden" name="action" value="reschedule"><input type="hidden" name="id" value="${id}"><input type="hidden" name="csrf_token" value="${csrf}"><input type="hidden" name="time" value="${datetime}">`;
+        appendWorkerPolicyAgreement(form, agreement);
         document.body.appendChild(form);
         form.submit();
     }
 }
 
 // Accept Booking
-async function acceptBooking(id, csrf) {
-    const result = await SwalDark.fire({
+async function acceptBooking(id, csrf, version) {
+    const agreement = await confirmWorkerCancellationPolicy(version);
+    if (!agreement) return;
+    const result = typeof Swal === 'undefined' || typeof SwalDark === 'undefined' ? {isConfirmed: window.confirm('Accept this scheduled booking?')} : await SwalDark.fire({
         title: 'Accept Booking?',
         text: 'Are you sure you want to commit to this scheduled service time?',
         icon: 'question',
@@ -618,6 +1401,7 @@ async function acceptBooking(id, csrf) {
         form.method = 'POST';
         form.action = '<?= BASE_URL ?>/api/booking.php';
         form.innerHTML = `<input type="hidden" name="action" value="accept"><input type="hidden" name="id" value="${id}"><input type="hidden" name="csrf_token" value="${csrf}">`;
+        appendWorkerPolicyAgreement(form, agreement);
         document.body.appendChild(form);
         form.submit();
     }
@@ -712,7 +1496,7 @@ function handlePhotoSelection(input) {
 
 function removePhoto() {
   document.getElementById('proofInput').value = '';
-  document.getElementById('photoPreviewImg').src = '';
+  document.getElementById('photoPreviewImg').src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'/%3E";
   document.getElementById('photoUploadBox').style.display = 'block';
   document.getElementById('photoPreview').style.display = 'none';
   document.getElementById('completeForm').style.display = 'none';
@@ -747,7 +1531,7 @@ document.getElementById('toggleAvailabilityForm')?.addEventListener('submit', as
       const isOnline = Boolean(data.is_available);
       inputVal.value = isOnline ? '0' : '1';
       btn.textContent = isOnline ? 'Go Offline' : 'Go Online';
-      btn.className = 'btn btn-sm ' + (isOnline ? 'btn-danger' : 'btn-secondary');
+      btn.className = 'btn btn-sm ' + (isOnline ? 'btn-danger' : 'btn-primary');
       if (label) label.textContent = isOnline ? 'Online & Available' : 'Offline';
       if (dot) dot.style.background = isOnline ? 'var(--color-secondary)' : 'var(--text-muted)';
       SwalToast.fire({ icon: 'success', title: data.message });
@@ -762,6 +1546,8 @@ document.getElementById('toggleAvailabilityForm')?.addEventListener('submit', as
   }
 });
 </script>
+<script src="<?= BASE_URL ?>/assets/js/disclosure_motion.js?v=<?= filemtime(__DIR__ . '/../assets/js/disclosure_motion.js') ?>"></script>
+<script>window.FixItDisclosureMotion.enhanceDetails(document);</script>
 <script src="<?= BASE_URL ?>/assets/js/worker_dashboard.js?v=<?= filemtime(__DIR__ . '/../assets/js/worker_dashboard.js') ?>"></script>
 
 <?php include __DIR__ . '/../includes/footer.php'; ?>

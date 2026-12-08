@@ -1,13 +1,42 @@
 <?php
 require_once __DIR__ . '/auth.php';
+require_once __DIR__ . '/messaging.php';
 $role = $_SESSION['user_role'] ?? null;
 $currentPath = $_SERVER['PHP_SELF'] ?? '';
+$chatUnreadCount = 0;
+$adminQueueTotal = 0;
+if (in_array($role, [ROLE_CUSTOMER, ROLE_WORKER], true) && !empty($_SESSION['user_id'])) {
+    $sidebarPdo = isset($pdo) && $pdo instanceof PDO ? $pdo : getDB();
+    $chatUnreadCount = getUnreadChatMessageCount($sidebarPdo, (int)$_SESSION['user_id']);
+} elseif ($role === ROLE_ADMIN && !empty($_SESSION['user_id'])) {
+    require_once __DIR__ . '/admin_queue_counts.php';
+    $sidebarPdo = isset($pdo) && $pdo instanceof PDO ? $pdo : getDB();
+    $adminQueueTotal = (int)(getAdminQueueCounts($sidebarPdo)['total_review_queue'] ?? 0);
+}
+$chatUnreadLabel = $chatUnreadCount > 99 ? '99+' : (string)$chatUnreadCount;
+$chatBadgeHtml = '<span class="nav-badge" data-chat-unread-badge' . ($chatUnreadCount > 0 ? '' : ' hidden') . ' aria-label="' . $chatUnreadCount . ' unread messages">' . $chatUnreadLabel . '</span>';
+$adminQueueLabel = $adminQueueTotal > 99 ? '99+' : (string)$adminQueueTotal;
+$adminQueueBadgeHtml = $adminQueueTotal > 0 ? '<span class="nav-badge tabular-nums" style="border-radius:9999px;font-variant-numeric:tabular-nums;" aria-label="' . $adminQueueTotal . ' pending review items">' . $adminQueueLabel . '</span>' : '';
 
 if (!function_exists('navItem')) {
-    function navItem(string $href, string $icon, string $label, string $currentPath, array $extraActivePaths = []): string {
-        // Extract the path portion from $href (strip scheme+host if present, keep from / onward)
+    function navItem(string $href, string $icon, string $label, string $currentPath, array $extraActivePaths = [], string $badgeHtml = ''): string {
         $hrefPath = parse_url($href, PHP_URL_PATH) ?? $href;
-        $isCurrentPage = rtrim($currentPath, '/') === rtrim($hrefPath, '/');
+        $hrefQuery = parse_url($href, PHP_URL_QUERY) ?? '';
+        $isCurrentPath = rtrim($currentPath, '/') === rtrim($hrefPath, '/');
+        $isCurrentPage = $isCurrentPath && empty(parse_url($href, PHP_URL_FRAGMENT));
+        if ($isCurrentPath) {
+            if ($hrefQuery !== '') {
+                parse_str($hrefQuery, $expectedParams);
+                foreach ($expectedParams as $k => $v) {
+                    if ((string)($_GET[$k] ?? '') !== (string)$v) {
+                        $isCurrentPage = false;
+                        break;
+                    }
+                }
+            } elseif (isset($_GET['specific_services'])) {
+                $isCurrentPage = false;
+            }
+        }
         $isActive = $isCurrentPage;
         if (!$isActive && !empty($extraActivePaths)) {
             foreach ($extraActivePaths as $extra) {
@@ -20,42 +49,46 @@ if (!function_exists('navItem')) {
         }
         $active = $isActive ? 'active' : '';
         $current = $isCurrentPage ? ' aria-current="page"' : '';
-        return "<li><a href=\"$href\" class=\"nav-item $active\"$current><span class=\"nav-icon\">$icon</span><span class=\"nav-label\">$label</span></a></li>";
+        return "<li><a href=\"$href\" class=\"nav-item $active\"$current><span class=\"nav-icon\">$icon</span><span class=\"nav-label\">$label</span>$badgeHtml</a></li>";
     }
 }
 ?>
 <aside class="sidebar" id="sidebar">
     <div class="sidebar-header">
         <a href="<?= BASE_URL ?>/" class="nav-logo">
-            <img src="<?= BASE_URL ?>/assets/uploads/FixitProLogo-removebg-preview.png" alt="FixItPro" style="height: 56px; width: auto; object-fit: contain;">
+            <img class="brand-logo-original" src="<?= BASE_URL ?>/assets/uploads/FixitProLogo-removebg-preview.png" alt="FixItPro">
         </a>
         <button class="sidebar-close" id="sidebarClose" aria-label="Close sidebar"><?= svgIcon('x-mark', 18) ?></button>
     </div>
 
-    <nav class="sidebar-nav">
+    <nav class="sidebar-nav" aria-label="Main navigation">
         <ul>
+        <?php $sidebarSpecificQuote = isset($pdo) && BookingPricing::specificQuoteEnabled($pdo); ?>
         <?php if ($role === ROLE_CUSTOMER): ?>
-            <?= navItem(BASE_URL . '/customer/dashboard.php',  svgIcon('home', 18), 'Dashboard',       $currentPath) ?>
-            <?= navItem(BASE_URL . '/customer/profile.php',    svgIcon('user', 18), 'My Profile',      $currentPath) ?>
-            <?= navItem(BASE_URL . '/customer/book.php',       svgIcon('clipboard', 18), 'Book Service',     $currentPath) ?>
-            <?= navItem(BASE_URL . '/customer/history.php',    svgIcon('time', 18), 'Booking History',  $currentPath) ?>
-
+            <?= navItem(BASE_URL . '/customer/dashboard.php', svgIcon('home', 18), 'Home', $currentPath) ?>
+            <?= navItem(BASE_URL . '/customer/' . ($sidebarSpecificQuote ? 'discover.php' : 'book.php'), svgIcon('search', 18), 'Book a service', $currentPath) ?>
+            <?= navItem(BASE_URL . '/customer/history.php', svgIcon('clipboard', 18), 'Bookings', $currentPath, [BASE_URL . '/quotation_requests.php', BASE_URL . '/customer/tracking.php', BASE_URL . '/customer/reviews.php']) ?>
+            <?= navItem(BASE_URL . '/chat.php', svgIcon('message', 18), 'Chat', $currentPath, [], $chatBadgeHtml) ?>
+            <?= navItem(BASE_URL . '/customer/profile.php', svgIcon('user', 18), 'Account', $currentPath) ?>
         <?php elseif ($role === ROLE_WORKER): ?>
-            <?= navItem(BASE_URL . '/worker/dashboard.php',    svgIcon('home', 18), 'Dashboard',       $currentPath) ?>
-            <?= navItem(BASE_URL . '/worker/profile.php',      svgIcon('user', 18), 'My Profile',      $currentPath) ?>
-            <?= navItem(BASE_URL . '/worker/verification.php', svgIcon('shield', 18), 'Verification',    $currentPath) ?>
-            <?= navItem(BASE_URL . '/worker/calendar.php',     svgIcon('calendar', 18), 'Schedule',        $currentPath) ?>
-            <?= navItem(BASE_URL . '/worker/reports.php',      svgIcon('chart', 18), 'Reports & Reviews', $currentPath) ?>
-
+            <?= navItem(BASE_URL . '/worker/dashboard.php', svgIcon('home', 18), 'Home', $currentPath) ?>
+            <?php if ($sidebarSpecificQuote): ?>
+            <?= navItem(BASE_URL . '/quotation_requests.php', svgIcon('document', 18), 'Requests', $currentPath) ?>
+            <?php endif; ?>
+            <?= navItem(BASE_URL . '/chat.php', svgIcon('message', 18), 'Chat', $currentPath, [], $chatBadgeHtml) ?>
+            <?= navItem(BASE_URL . '/worker/calendar.php', svgIcon('calendar', 18), 'Schedule', $currentPath) ?>
+            <?php if ($sidebarSpecificQuote): ?>
+            <?= navItem(BASE_URL . '/worker/profile.php?specific_services=1', svgIcon('wrench', 18), 'Services & pricing', $currentPath) ?>
+            <?php endif; ?>
+            <?= navItem(BASE_URL . '/worker/reports.php', svgIcon('chart', 18), 'Reports & earnings', $currentPath, [BASE_URL . '/worker/reviews.php']) ?>
+            <?= navItem(BASE_URL . '/worker/profile.php', svgIcon('user', 18), 'Account', $currentPath, [BASE_URL . '/worker/verification.php']) ?>
         <?php elseif ($role === ROLE_ADMIN): ?>
-            <?= navItem(BASE_URL . '/admin/dashboard.php',     svgIcon('chart', 18), 'Dashboard',             $currentPath) ?>
-            <?= navItem(BASE_URL . '/admin/users.php',         svgIcon('users', 18), 'Users',                 $currentPath) ?>
-            <?= navItem(BASE_URL . '/admin/bookings.php',      svgIcon('clipboard', 18), 'Bookings',          $currentPath) ?>
-            <?= navItem(BASE_URL . '/admin/categories.php',    svgIcon('wrench', 18), 'Categories',            $currentPath) ?>
-            <?= navItem(BASE_URL . '/admin/verifications.php', svgIcon('checkmark', 18), 'Verifications',    $currentPath, [BASE_URL . '/admin/portfolio.php', '/admin/portfolio.php']) ?>
-            <?= navItem(BASE_URL . '/admin/system_check.php',  svgIcon('checkmark', 18), 'System check',       $currentPath) ?>
-            <?= navItem(BASE_URL . '/admin/complaints.php',    svgIcon('siren', 18), 'Complaints & Disputes', $currentPath, [BASE_URL . '/admin/reviews.php', '/admin/reviews.php']) ?>
-            <?= navItem(BASE_URL . '/admin/account_deletion_requests.php', svgIcon('users', 18), 'Account requests', $currentPath) ?>
+            <?= navItem(BASE_URL . '/admin/dashboard.php', svgIcon('home', 18), 'Overview', $currentPath) ?>
+            <?= navItem(BASE_URL . '/admin/verifications.php', svgIcon('shield', 18), 'Review Queue', $currentPath, [BASE_URL . '/admin/verifications.php?specific_services=1', BASE_URL . '/admin/complaints.php', BASE_URL . '/admin/reviews.php', BASE_URL . '/admin/accountability.php', BASE_URL . '/admin/account_deletion_requests.php', BASE_URL . '/admin/portfolio.php'], $adminQueueBadgeHtml) ?>
+            <?= navItem(BASE_URL . '/admin/bookings.php', svgIcon('clipboard', 18), 'Bookings', $currentPath) ?>
+            <?= navItem(BASE_URL . '/admin/users.php', svgIcon('users', 18), 'People', $currentPath) ?>
+            <?= navItem(BASE_URL . '/admin/categories.php', svgIcon('wrench', 18), 'Services', $currentPath, [BASE_URL . '/admin/categories.php?specific_services=1']) ?>
+            <?= navItem(BASE_URL . '/admin/reports.php', svgIcon('chart', 18), 'Reports', $currentPath) ?>
         <?php endif; ?>
         </ul>
     </nav>

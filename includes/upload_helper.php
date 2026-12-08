@@ -109,14 +109,21 @@ function handleSecureUpload(
     $extension = $checked['extension'];
     $isCli = PHP_SAPI === 'cli';
     $baseUploadDir = dirname(__DIR__) . DIRECTORY_SEPARATOR . 'assets' . DIRECTORY_SEPARATOR . 'uploads';
+    $cleanSubdir = preg_replace('/[^A-Za-z0-9_-]/', '', $destinationSubdir);
+    $privateSubdirectories = ['verifications', 'resumes'];
+    $storePrivately = in_array($cleanSubdir, $privateSubdirectories, true)
+        && defined('PRIVATE_STORAGE_PATH')
+        && is_string(PRIVATE_STORAGE_PATH)
+        && PRIVATE_STORAGE_PATH !== '';
     $targetDir = $baseUploadDir;
-    if ($destinationSubdir !== '') {
-        $cleanSubdir = str_replace(['..', '/', '\\'], '', $destinationSubdir);
+    if ($storePrivately) {
+        $targetDir = PRIVATE_STORAGE_PATH . DIRECTORY_SEPARATOR . $cleanSubdir;
+    } elseif ($destinationSubdir !== '') {
         $targetDir = $baseUploadDir . DIRECTORY_SEPARATOR . $cleanSubdir;
     }
 
     if (!is_dir($targetDir)) {
-        if (!@mkdir($targetDir, 0755, true) && !is_dir($targetDir)) {
+        if (!@mkdir($targetDir, $storePrivately ? 0700 : 0755, true) && !is_dir($targetDir)) {
             throw new RuntimeException('Failed to create target upload directory.');
         }
     }
@@ -125,7 +132,7 @@ function handleSecureUpload(
     $filename = bin2hex(random_bytes(16)) . '.' . $extension;
     $destinationPath = $targetDir . DIRECTORY_SEPARATOR . $filename;
 
-    $relativeDir = 'assets/uploads' . ($destinationSubdir !== '' ? '/' . str_replace(['..', '/', '\\'], '', $destinationSubdir) : '');
+    $relativeDir = 'assets/uploads' . ($cleanSubdir !== '' ? '/' . $cleanSubdir : '');
     $relativePath = $relativeDir . '/' . $filename;
     // Recovery intent must be durable before a caller-coordinated filesystem move.
     if ($beforeMove !== null) $beforeMove($relativePath);

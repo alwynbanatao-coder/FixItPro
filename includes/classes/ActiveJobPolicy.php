@@ -3,13 +3,31 @@ require_once __DIR__ . '/TravelEligibility.php';
 
 /** Lifecycle occupancy is broader than customer GPS sharing (which ends at arrival). */
 final class ActiveJobPolicy {
-    public static function sql(string $alias = 'b'): string {
+    private static function completionSchemaReady(PDO $pdo): bool {
+        static $ready;
+        $ready ??= new WeakMap();
+        if (isset($ready[$pdo])) {
+            return true;
+        }
+        $exists = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) !== 'sqlite'
+            && (int)$pdo->query("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='booking_travel_authorizations' AND COLUMN_NAME='completion_verified_at'")->fetchColumn() === 1;
+        if ($exists) {
+            $ready[$pdo] = true;
+        }
+        return $exists;
+    }
+
+    public static function sql(string $alias = 'b', ?PDO $pdo = null): string {
         if (!preg_match('/^[a-z_]+$/D', $alias)) throw new InvalidArgumentException('Invalid internal alias.');
-        return "($alias.status IN ('arrived','in_progress') OR ($alias.status='accepted' AND ($alias.travel_started_at IS NOT NULL OR $alias.travel_started_at_ms IS NOT NULL)))";
+        $inProgressClause = "$alias.status='in_progress'";
+        if ($pdo !== null && self::completionSchemaReady($pdo)) {
+            $inProgressClause = "($alias.status='in_progress' AND NOT ($alias.booking_model='specific_quote' AND EXISTS (SELECT 1 FROM booking_travel_authorizations bta_active WHERE bta_active.booking_id=$alias.id AND bta_active.status='departed' AND bta_active.completion_status IN ('submitted','disputed'))))";
+        }
+        return "($alias.status='arrived' OR {$inProgressClause} OR ($alias.status='accepted' AND ($alias.travel_started_at IS NOT NULL OR $alias.travel_started_at_ms IS NOT NULL)))";
     }
 
     public static function sessions(PDO $pdo, int $workerId, bool $forUpdate = false): array {
-        $q = $pdo->prepare('SELECT b.id,b.worker_id,b.status,b.travel_started_at,b.travel_started_at_ms,b.proposed_time FROM bookings b WHERE b.worker_id=? AND ' . self::sql() . ' ORDER BY b.id' . ($forUpdate ? ' FOR UPDATE' : ''));
+        $q = $pdo->prepare('SELECT b.id,b.worker_id,b.status,b.travel_started_at,b.travel_started_at_ms,b.proposed_time FROM bookings b WHERE b.worker_id=? AND ' . self::sql('b', $pdo) . ' ORDER BY b.id' . ($forUpdate ? ' FOR UPDATE' : ''));
         $q->execute([$workerId]);
         return $q->fetchAll(PDO::FETCH_ASSOC);
     }

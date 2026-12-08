@@ -1,7 +1,16 @@
 <?php
 /** Shared arrival evidence rules; authorization and row locks belong to BookingService. */
 final class ArrivalPolicy {
-    public static function gpsEvidence(array $booking, ?array $fix, int $nowMs): array {
+    public static function specificQuoteRadiusMeters(): float {
+        $configured = getenv('FIXITPRO_SPECIFIC_ARRIVAL_RADIUS_METERS');
+        if ($configured === false || $configured === '') return 30.0;
+        if (!is_numeric($configured) || !is_finite((float)$configured) || (float)$configured <= 0) {
+            throw new RuntimeException('Invalid specific-service arrival radius configuration.');
+        }
+        return (float)$configured;
+    }
+
+    public static function gpsEvidence(array $booking, ?array $fix, int $nowMs, ?float $radiusMeters = null): array {
         if (empty($booking['destination_confirmed']) || !self::coordinates($booking['lat'] ?? null, $booking['lng'] ?? null)) {
             throw new DomainException('The exact service destination is unconfirmed. Request manual arrival confirmation.');
         }
@@ -23,7 +32,7 @@ final class ArrivalPolicy {
             throw new DomainException('GPS accuracy is insufficient. Retry outdoors or request manual confirmation.');
         }
         $distance = self::distance((float)$booking['lat'], (float)$booking['lng'], (float)$fix['lat'], (float)$fix['lng']);
-        if ($distance > SHARED_GEOFENCE_RADIUS_METERS) {
+        if ($distance > ($radiusMeters ?? SHARED_GEOFENCE_RADIUS_METERS)) {
             throw new DomainException('GPS has not verified arrival at the service destination. Move closer and retry, or request manual confirmation.');
         }
         return ['lat'=>(float)$fix['lat'], 'lng'=>(float)$fix['lng'], 'accuracy'=>(float)$accuracy, 'distance'=>$distance];
@@ -40,18 +49,24 @@ final class ArrivalPolicy {
         return 6371000 * 2 * asin(sqrt(max(0, min(1, $a))));
     }
 
+    public static function canRequestRecovery(PDO $pdo, array $booking): bool {
+        return $booking['status'] === 'arrived' && empty($booking['proposed_time'])
+            && !self::confirmed($pdo, $booking);
+    }
+
     public static function confirmed(PDO $pdo, array $booking): bool {
-        if (empty($booking['travel_started_at']) || empty($booking['travel_started_at_ms']) || empty($booking['arrival_verified_at']) || !empty($booking['proposed_time'])) return false;
+        if (empty($booking['arrival_verified_at']) || !empty($booking['proposed_time'])) return false;
+        $hasTravel = !empty($booking['travel_started_at']) && !empty($booking['travel_started_at_ms']);
         if (($booking['arrival_method'] ?? '') === 'gps') {
-            return !empty($booking['destination_confirmed']) && self::coordinates($booking['lat'], $booking['lng'])
+            return $hasTravel && !empty($booking['destination_confirmed']) && self::coordinates($booking['lat'], $booking['lng'])
                 && self::coordinates($booking['arrival_lat'], $booking['arrival_lng'])
                 && is_numeric($booking['arrival_accuracy_m']) && (float)$booking['arrival_accuracy_m'] > 0
                 && (float)$booking['arrival_accuracy_m'] <= MAX_ARRIVAL_ACCURACY_METERS
                 && self::distance((float)$booking['lat'], (float)$booking['lng'], (float)$booking['arrival_lat'], (float)$booking['arrival_lng']) <= SHARED_GEOFENCE_RADIUS_METERS;
         }
         if (($booking['arrival_method'] ?? '') !== 'manual') return false;
-        $stmt = $pdo->prepare("SELECT COUNT(*) FROM booking_arrival_requests WHERE booking_id=? AND worker_id=? AND status='approved' AND resolved_at>=? AND resolved_by<>worker_id AND ((resolved_actor_role='customer' AND resolved_by=?) OR (resolved_actor_role='admin' AND CHAR_LENGTH(TRIM(independent_evidence))>=10 AND CHAR_LENGTH(TRIM(resolution_reason))>=10))");
-        $stmt->execute([(int)$booking['id'], (int)$booking['worker_id'], substr($booking['travel_started_at'], 0, 19), (int)$booking['customer_id']]);
+        $stmt = $pdo->prepare("SELECT COUNT(*) FROM booking_arrival_requests WHERE booking_id=? AND worker_id=? AND status='approved' AND requested_at>=? AND resolved_at>=requested_at AND resolved_by<>worker_id AND ((resolved_actor_role='customer' AND resolved_by=?) OR (?=1 AND resolved_actor_role='admin' AND CHAR_LENGTH(TRIM(independent_evidence))>=10 AND CHAR_LENGTH(TRIM(resolution_reason))>=10))");
+        $stmt->execute([(int)$booking['id'], (int)$booking['worker_id'], substr($hasTravel ? $booking['travel_started_at'] : $booking['created_at'], 0, 19), (int)$booking['customer_id'], (int)$hasTravel]);
         return (int)$stmt->fetchColumn() > 0;
     }
 }

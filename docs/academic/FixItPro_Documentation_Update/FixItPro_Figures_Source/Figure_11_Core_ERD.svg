@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1330" viewBox="0 0 1200 1330">
+<rect width="1200" height="1330" fill="white"/>
+<text x="55" y="61" text-anchor="start" font-family="Arial" font-size="31" font-weight="700" fill="#203247">Entity Relationship Diagram</text>
+<line x1="55" y1="82" x2="1145" y2="82" stroke="#A9BBC9" stroke-width="2"/>
+<text x="55" y="107" text-anchor="start" font-family="Arial" font-size="16" font-weight="400" fill="#536A7E">Readable core; Appendix A contains every physical relationship</text>
+<line x1="385" y1="280" x2="425" y2="280" stroke="#A9BBC9" stroke-width="2"/>
+<text x="393" y="308" text-anchor="start" font-family="Arial" font-size="23" font-weight="700" fill="#255C83">1</text>
+<text x="433" y="267" text-anchor="start" font-family="Arial" font-size="22" font-weight="700" fill="#255C83">0..1</text>
+<line x1="210" y1="400" x2="600" y2="520" stroke="#A9BBC9" stroke-width="2"/>
+<text x="218" y="428" text-anchor="start" font-family="Arial" font-size="23" font-weight="700" fill="#255C83">1</text>
+<text x="608" y="507" text-anchor="start" font-family="Arial" font-size="22" font-weight="700" fill="#255C83">0..*</text>
+<line x1="915" y1="400" x2="775" y2="600" stroke="#A9BBC9" stroke-width="2"/>
+<text x="923" y="428" text-anchor="start" font-family="Arial" font-size="23" font-weight="700" fill="#255C83">1</text>
+<text x="783" y="587" text-anchor="start" font-family="Arial" font-size="22" font-weight="700" fill="#255C83">0..*</text>
+<line x1="600" y1="750" x2="210" y2="895" stroke="#A9BBC9" stroke-width="2"/>
+<text x="608" y="778" text-anchor="start" font-family="Arial" font-size="23" font-weight="700" fill="#255C83">1</text>
+<text x="218" y="882" text-anchor="start" font-family="Arial" font-size="22" font-weight="700" fill="#255C83">0..*</text>
+<line x1="600" y1="750" x2="600" y2="895" stroke="#A9BBC9" stroke-width="2"/>
+<text x="608" y="778" text-anchor="start" font-family="Arial" font-size="23" font-weight="700" fill="#255C83">1</text>
+<text x="608" y="882" text-anchor="start" font-family="Arial" font-size="22" font-weight="700" fill="#255C83">0..1</text>
+<line x1="600" y1="750" x2="990" y2="895" stroke="#A9BBC9" stroke-width="2"/>
+<text x="608" y="778" text-anchor="start" font-family="Arial" font-size="23" font-weight="700" fill="#255C83">1</text>
+<text x="998" y="882" text-anchor="start" font-family="Arial" font-size="22" font-weight="700" fill="#255C83">0..1</text>
+<rect x="35" y="170" width="350" height="230" rx="14" fill="#EAF3F8" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="53" y="207" text-anchor="start" font-family="Arial" font-size="23" font-weight="700" fill="#255C83">users</text>
+<text x="53" y="246" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">PK id</text>
+<text x="53" y="275" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247"></text>
+<rect x="425" y="170" width="350" height="230" rx="14" fill="#EAF3F8" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="443" y="207" text-anchor="start" font-family="Arial" font-size="23" font-weight="700" fill="#255C83">worker_profiles</text>
+<text x="443" y="246" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">PK id</text>
+<text x="443" y="275" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">FK user_id</text>
+<rect x="815" y="170" width="350" height="230" rx="14" fill="#EAF3F8" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="833" y="207" text-anchor="start" font-family="Arial" font-size="23" font-weight="700" fill="#255C83">categories</text>
+<text x="833" y="246" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">PK id</text>
+<text x="833" y="275" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247"></text>
+<rect x="425" y="520" width="350" height="230" rx="14" fill="#E8F3F0" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="443" y="557" text-anchor="start" font-family="Arial" font-size="23" font-weight="700" fill="#255C83">bookings</text>
+<text x="443" y="596" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">PK id</text>
+<text x="443" y="625" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">FK cancellation_policy_version</text>
+<text x="443" y="654" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">FK category_id</text>
+<text x="443" y="683" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">FK customer_id</text>
+<text x="443" y="712" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">FK worker_id</text>
+<rect x="35" y="895" width="350" height="230" rx="14" fill="#EAF3F8" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="53" y="928" text-anchor="start" font-family="Arial" font-size="19" font-weight="700" fill="#255C83">booking_cancellation_cases</text>
+<text x="53" y="971" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">PK id</text>
+<text x="53" y="1000" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">FK booking_id</text>
+<text x="53" y="1029" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">FK complaint_id</text>
+<text x="53" y="1058" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">FK initiator_id</text>
+<rect x="425" y="895" width="350" height="230" rx="14" fill="#EAF3F8" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="443" y="928" text-anchor="start" font-family="Arial" font-size="19" font-weight="700" fill="#255C83">booking_payment_acknowledgments</text>
+<text x="443" y="999" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">PK id</text>
+<text x="443" y="1028" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">FK booking_id</text>
+<text x="443" y="1057" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">FK complaint_id</text>
+<text x="443" y="1086" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">FK customer_id</text>
+<text x="443" y="1115" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">FK worker_id</text>
+<rect x="815" y="895" width="350" height="230" rx="14" fill="#EAF3F8" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="833" y="932" text-anchor="start" font-family="Arial" font-size="23" font-weight="700" fill="#255C83">reviews</text>
+<text x="833" y="971" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">PK id</text>
+<text x="833" y="1000" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">FK booking_id</text>
+<text x="833" y="1029" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">FK customer_id</text>
+<text x="833" y="1058" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">FK worker_id</text>
+<text x="35" y="1239" text-anchor="start" font-family="Arial" font-size="24" font-weight="400" fill="#536A7E">1 = one parent; 0..1 = optional unique child; 0..* = zero or many children.</text>
+<text x="35" y="1277" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#536A7E">The Appendix A key list includes every FK target, including links omitted from this focused view.</text>
+</svg>

@@ -24,7 +24,7 @@ $id=$make();lifecycleCheck(submitBookingReview($pdo,$ids['customer'],$id,$input)
 $q=$pdo->prepare('SELECT rating,punctuality_rating,quality_rating,communication_rating FROM reviews WHERE booking_id=?');$q->execute([$id]);$r=$q->fetch();
 lifecycleCheck((int)$r['rating']===4&&(int)$r['punctuality_rating']===5&&(int)$r['quality_rating']===4&&(int)$r['communication_rating']===3,'existing three-score rounding preserved');
 lifecycleCheck(!submitBookingReview($pdo,$ids['customer'],$id,$input)&&$count('reviews',$id)===1,'repeated review is idempotent');
-$q=$pdo->prepare('SELECT COUNT(*) FROM notifications WHERE dedupe_key=?');$q->execute(['booking:'.$id.':review:'.$ids['worker']]);lifecycleCheck((int)$q->fetchColumn()===1,'one review notification');
+$q=$pdo->prepare('SELECT COUNT(*) FROM notifications WHERE dedupe_key=?');$q->execute(['booking:'.$id.':customer_review:'.$ids['worker']]);lifecycleCheck((int)$q->fetchColumn()===1,'one review notification');
 lifecycleCheck((float)$pdo->query('SELECT avg_rating FROM worker_profiles WHERE user_id='.$ids['worker'])->fetchColumn()===4.0,'rating cache matches committed review');
 $q=$pdo->prepare('SELECT hourly_rate_snapshot,minimum_billable_hours_snapshot,estimated_duration_hours,estimated_labor_cost,total_price FROM bookings WHERE id=?');$q->execute([$id]);$b=$q->fetch();lifecycleCheck((float)$b['hourly_rate_snapshot']===350.0&&(float)$b['minimum_billable_hours_snapshot']===1.5&&(int)$b['estimated_duration_hours']===1&&(float)$b['estimated_labor_cost']===525.0&&(float)$b['total_price']===525.0,'review cannot change booking pricing');
 $other=$make();lifecycleCheck(lifecycleReject(fn()=>submitBookingReview($pdo,$ids['stranger'],$other,$input)),'other customer rejected');
@@ -46,7 +46,7 @@ $race=$make();$processes=[];$logs=[];
 for($i=0;$i<2;$i++){$log=tmpfile();$p=proc_open([PHP_BINARY,__FILE__,'race',(string)$ids['customer'],(string)$race],[0=>['pipe','r'],1=>$log,2=>$log],$pipes);fclose($pipes[0]);$processes[]=$p;$logs[]=$log;}
 $out=[];foreach($processes as$i=>$p){$exit=proc_close($p);rewind($logs[$i]);$out[]=trim(stream_get_contents($logs[$i]));fclose($logs[$i]);lifecycleCheck($exit===0,'concurrent review request completed safely');}
 sort($out);lifecycleCheck($out===['created','duplicate']&&$count('reviews',$race)===1,'two independent connections commit one review');
-$q=$pdo->prepare('SELECT COUNT(*) FROM notifications WHERE dedupe_key=?');$q->execute(['booking:'.$race.':review:'.$ids['worker']]);lifecycleCheck((int)$q->fetchColumn()===1,'concurrent reviews create one notification');
+$q=$pdo->prepare('SELECT COUNT(*) FROM notifications WHERE dedupe_key=?');$q->execute(['booking:'.$race.':customer_review:'.$ids['worker']]);lifecycleCheck((int)$q->fetchColumn()===1,'concurrent reviews create one notification');
 $parallel=[$make(),$make()];$processes=[];$logs=[];
 foreach($parallel as$i=>$bookingId){$log=tmpfile();$p=proc_open([PHP_BINARY,__FILE__,'race',(string)$ids['customer'],(string)$bookingId,$i===0?'1':'5'],[0=>['pipe','r'],1=>$log,2=>$log],$pipes);fclose($pipes[0]);$processes[]=$p;$logs[]=$log;}
 foreach($processes as$i=>$p){$exit=proc_close($p);rewind($logs[$i]);$text=trim(stream_get_contents($logs[$i]));fclose($logs[$i]);lifecycleCheck($exit===0&&$text==='created','concurrent distinct-booking review committed');}

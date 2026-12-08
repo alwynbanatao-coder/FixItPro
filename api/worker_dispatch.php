@@ -2,6 +2,7 @@
 /** Read-only dispatch snapshot; deadlines are ISO 8601 in Asia/Manila (+08:00). */
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/worker_pending_requests.php';
+require_once __DIR__ . '/../includes/booking_errors.php';
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store, private');
 requireLogin(ROLE_WORKER);
@@ -21,6 +22,6 @@ try {
         'timezone'=>'Asia/Manila',
     ]);
 } catch (Throwable $exception) {
-    error_log('Dispatch refresh failed: ' . $exception->getMessage());
+    bookingErrorResponse($exception, 'dispatch_read');
     jsonResponse(['success'=>false, 'error'=>'Could not load booking requests. Please retry.'], 500);
 }

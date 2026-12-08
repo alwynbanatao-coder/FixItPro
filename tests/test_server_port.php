@@ -9,7 +9,7 @@ $proc = proc_open($cmd, [
     1 => ['pipe', 'w'],
     2 => ['pipe', 'w'],
 ], $pipes, $root, [
-    'DB_NAME' => 'skilledworkers_test',
+    'DB_NAME' => 'skilledworker_backupdb_test',
     'SystemRoot' => getenv('SystemRoot') ?: 'C:\\Windows'
 ]);
 
@@ -24,7 +24,7 @@ if (!$wp) {
 $sessData = 'user_id|i:79;user_role|s:6:"worker";csrf_token|s:32:"a1b2c3d4e5f60718293a4b5c6d7e8f90";logged_in|b:1;';
 file_put_contents('C:/xampp/tmp/sess_a1b2c3d4e5f60718293a4b5c6d7e8f90', $sessData);
 
-$ch = curl_init('http://127.0.0.1:' . $port . '/Skilledworkers2/worker/dashboard.php');
+$ch = curl_init('http://127.0.0.1:' . $port . '/Skilledworkers2-backup-20261122/worker/dashboard.php');
 curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
 curl_setopt($ch, CURLOPT_COOKIE, 'PHPSESSID=a1b2c3d4e5f60718293a4b5c6d7e8f90');
 curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false);

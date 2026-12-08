@@ -1,0 +1,143 @@
+/**
+ * FixItPro — Shared Leaflet Map Controller (Phase 6)
+ * Handles spiderfying overlapping pins, card-to-marker sync, and tile fallback notices.
+ */
+window.FixItMap = (function () {
+  function workerPortrait(worker) {
+    const frame = document.createElement('span');
+    frame.className = 'worker-portrait';
+    const initials = document.createElement('span');
+    initials.className = 'worker-portrait-initials';
+    initials.textContent = String(worker.name || '').trim().split(/\s+/).slice(0, 2).map(part => part.charAt(0)).join('').toLocaleUpperCase() || 'W';
+    frame.append(initials);
+    if (worker.avatar) {
+      try {
+        const url = new URL(worker.avatar, location.href);
+        if (['http:', 'https:'].includes(url.protocol)) {
+          const photo = document.createElement('img');
+          photo.alt = ''; photo.referrerPolicy = 'no-referrer';
+          photo.addEventListener('error', () => photo.remove(), { once: true });
+          photo.src = url.href; frame.append(photo);
+        }
+      } catch { /* Keep the worker icon when the public photo URL is invalid. */ }
+    }
+    return frame;
+  }
+  function workerPhotoIcon(worker) {
+    const pin = document.createElement('span');
+    pin.className = 'worker-map-pin ' + (worker.is_available ? 'is-online' : 'is-advance');
+    pin.append(workerPortrait(worker));
+    const status = document.createElement('span');
+    status.className = 'worker-map-pin-status';
+    status.setAttribute('aria-hidden', 'true');
+    pin.append(status);
+    return L.divIcon({ html: pin, className: 'worker-photo-pin',
+      iconSize: [52, 62], iconAnchor: [26, 60], popupAnchor: [0, -55] });
+  }
+  function spiderfyItems(items, latKey = 'lat', lngKey = 'lng', map = null) {
+    const groups = new Map();
+    items.forEach(item => {
+      if (item[latKey] === null || item[latKey] === '' || item[lngKey] === null || item[lngKey] === '') return;
+      const lat = Number(item[latKey]);
+      const lng = Number(item[lngKey]);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return;
+      const key = lat.toFixed(4) + ',' + lng.toFixed(4);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push({ item, lat, lng });
+    });
+
+    const out = [];
+    groups.forEach(group => {
+      if (group.length === 1) {
+        out.push({ item: group[0].item, lat: group[0].lat, lng: group[0].lng, clustered: false });
+        return;
+      }
+      const radius = 0.00045;
+      group.forEach((entry, idx) => {
+        const angle = (2 * Math.PI * idx) / group.length;
+        const anchor = map?.latLngToLayerPoint([entry.lat, entry.lng]);
+        const pixels = Math.max(32, group.length * 48 / (2 * Math.PI));
+        const displayed = anchor ? map.layerPointToLatLng([anchor.x + pixels * Math.cos(angle), anchor.y + pixels * Math.sin(angle)]) : null;
+        out.push({
+          item: entry.item,
+          lat: displayed ? displayed.lat : entry.lat + radius * Math.cos(angle),
+          lng: displayed ? displayed.lng : entry.lng + radius * Math.sin(angle),
+          clustered: true,
+        });
+      });
+    });
+    return out;
+  }
+
+  function attachTileLayer(map, mapElId, noticeEl) {
+    if (!map || typeof L === 'undefined') return null;
+    const layer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors',
+      maxZoom: 19,
+    }).addTo(map);
+    let failed = false;
+    layer.on('loading', () => { failed = false; });
+    layer.on('load', () => {
+      document.getElementById(mapElId)?.classList.remove('skeleton');
+      if (!failed && noticeEl?.dataset.tileWarned === '1') {
+        noticeEl.querySelector('.map-tile-notice')?.remove();
+        delete noticeEl.dataset.tileWarned;
+      }
+    });
+    layer.on('tileerror', () => {
+      failed = true;
+      document.getElementById(mapElId)?.classList.remove('skeleton');
+      if (noticeEl && !noticeEl.dataset.tileWarned) {
+        noticeEl.dataset.tileWarned = '1';
+        const warning = document.createElement('p');
+        warning.className = 'map-tile-notice';
+        warning.textContent = 'Map tiles could not load. Worker list and distance information remain available.';
+        noticeEl.append(warning);
+      }
+    });
+    return layer;
+  }
+
+  function bindCardMarkerSync(listEl, markerById, map) {
+    if (!listEl) return () => {};
+    const cleanups = [];
+    const cards = listEl.querySelectorAll('[data-worker-card-id]');
+    cards.forEach(card => {
+      const wid = Number(card.getAttribute('data-worker-card-id'));
+      const marker = markerById.get(wid);
+      if (!marker) return;
+      const activate = () => {
+        listEl.querySelectorAll('.is-map-active').forEach(el => el.classList.remove('is-map-active'));
+        card.classList.add('is-map-active');
+        if (typeof marker.setRadius === 'function') marker.setRadius(11);
+        marker.getElement?.()?.classList.add('is-selected');
+        if (map) map.panTo(marker.getLatLng(), { animate: !window.matchMedia('(prefers-reduced-motion: reduce)').matches });
+      };
+      const deactivate = () => {
+        card.classList.remove('is-map-active');
+        if (typeof marker.setRadius === 'function') marker.setRadius(8);
+        marker.getElement?.()?.classList.remove('is-selected');
+      };
+      card.addEventListener('mouseenter', activate);
+      card.addEventListener('focusin', activate);
+      card.addEventListener('mouseleave', deactivate);
+      card.addEventListener('focusout', deactivate);
+      const selectCard = () => {
+        listEl.querySelectorAll('.is-map-active').forEach(el => el.classList.remove('is-map-active'));
+        card.classList.add('is-map-active');
+        card.scrollIntoView({ block: 'nearest', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+      };
+      marker.on('click', selectCard);
+      cleanups.push(() => {
+        card.removeEventListener('mouseenter', activate);
+        card.removeEventListener('focusin', activate);
+        card.removeEventListener('mouseleave', deactivate);
+        card.removeEventListener('focusout', deactivate);
+        marker.off('click', selectCard);
+      });
+    });
+    return () => cleanups.forEach(cleanup => cleanup());
+  }
+
+  return { spiderfyItems, attachTileLayer, bindCardMarkerSync, workerPortrait, workerPhotoIcon };
+})();

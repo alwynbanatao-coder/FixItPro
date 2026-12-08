@@ -1,5 +1,7 @@
 <?php
+require_once __DIR__.'/booking_model.php';
 require_once __DIR__ . '/numeric_validation.php';
+require_once __DIR__ . '/classes/SpecificQuoteReviewService.php';
 
 /** Persist one completed-booking review, rating cache and notification together. */
 function submitBookingReview(PDO $pdo, int $customerId, int $bookingId, array $input): bool {
@@ -22,8 +24,9 @@ function submitBookingReview(PDO $pdo, int $customerId, int $bookingId, array $i
         $profile=$pdo->prepare('SELECT id FROM worker_profiles WHERE user_id=? FOR UPDATE');
         $profile->execute([$workerId]);
         if (!$profile->fetchColumn()) throw new DomainException('Booking not found or not eligible for review.');
-        $booking=$pdo->prepare('SELECT worker_id,customer_id,status FROM bookings WHERE id=? FOR UPDATE');
+        $booking=$pdo->prepare('SELECT worker_id,customer_id,status,booking_model FROM bookings WHERE id=? FOR UPDATE');
         $booking->execute([$bookingId]);$current=$booking->fetch();
+        if($current)assertLegacyBookingModel($current);
         if (!$current || (int)$current['customer_id']!==$customerId || (int)$current['worker_id']!==$workerId || $current['status']!=='completed') throw new DomainException('Booking not found or not eligible for review.');
         $actor=$pdo->prepare("SELECT name FROM users WHERE id=? AND role='customer' AND is_active=1 LOCK IN SHARE MODE");
         $actor->execute([$customerId]);$name=$actor->fetchColumn();
@@ -33,9 +36,9 @@ function submitBookingReview(PDO $pdo, int $customerId, int $bookingId, array $i
         if ($existing->fetchColumn()) { $pdo->commit(); return false; }
         $rating=(int)round(array_sum($scores)/3);
         $pdo->prepare('INSERT INTO reviews (booking_id,customer_id,worker_id,rating,punctuality_rating,quality_rating,communication_rating,comment) VALUES (?,?,?,?,?,?,?,?)')->execute([$bookingId,$customerId,$workerId,$rating,...$scores,$comment]);
-        $pdo->prepare('UPDATE worker_profiles SET avg_rating=(SELECT AVG(rating) FROM reviews WHERE worker_id=? AND is_hidden=0) WHERE user_id=?')->execute([$workerId,$workerId]);
+        SpecificQuoteReviewService::recalculateWorkerAvgRating($pdo, $workerId);
         $message=$name.' rated your service '.$rating.'/5 stars.' . ($comment ? ' — "'.mb_substr($comment,0,80).(mb_strlen($comment)>80?'…':'').'"' : '');
-        $pdo->prepare("INSERT INTO notifications (user_id,title,message,type,dedupe_key) VALUES (?,'New Review Received',?,'review',?)")->execute([$workerId,$message,'booking:'.$bookingId.':review:'.$workerId]);
+        $pdo->prepare("INSERT INTO notifications (user_id,title,message,type,dedupe_key) VALUES (?,'New Review Received',?,'review',?) ON DUPLICATE KEY UPDATE id=id")->execute([$workerId,$message,'booking:'.$bookingId.':customer_review:'.$workerId]);
         $pdo->commit();return true;
     } catch (Throwable $exception) {
         if ($pdo->inTransaction()) $pdo->rollBack();

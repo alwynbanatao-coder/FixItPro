@@ -7,7 +7,21 @@ $pdo=getDB();if(!in_array($pdo->query('SELECT DATABASE()')->fetchColumn(),['fixi
 $checks=0;function authCheck(bool $ok,string $label):void{global $checks;if(!$ok)throw new RuntimeException('FAIL: '.$label);$checks++;echo "PASS: $label\n";}
 function authReject(callable $fn):bool{try{$fn();return false;}catch(DomainException|InvalidArgumentException $e){return true;}}
 $tag=bin2hex(random_bytes(5));$password=bin2hex(random_bytes(12));
-$data=fn(string $role,string $key)=>['name'=>'Synthetic Auth Tester','email'=>"auth41-$tag-$key@example.test",'password'=>password_hash($password,PASSWORD_DEFAULT),'phone'=>'','role'=>$role,'id_document_path'=>null];
+$data=static function(string $role,string $key) use ($tag,$password): array {
+    static $evidence = null;
+    if ($role==='worker' && $evidence===null) {
+        $tmp=tempnam(sys_get_temp_dir(),'fixit-id-');
+        if ($tmp===false) throw new RuntimeException('Synthetic identity fixture unavailable.');
+        try {
+            file_put_contents($tmp,base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/pWQAAAAASUVORK5CYII='));
+            $path=handleSecureUpload(['error'=>UPLOAD_ERR_OK,'tmp_name'=>$tmp,'name'=>'synthetic.png'],'verifications',['image/png']);
+            $evidence=['front'=>$path,'back'=>$path,'selfie'=>$path];
+        } finally { @unlink($tmp); }
+    }
+    return ['name'=>'Synthetic Auth Tester','email'=>"auth41-$tag-$key@example.test",'password'=>password_hash($password,PASSWORD_DEFAULT),'phone'=>'09171234567','role'=>$role,
+        'terms_accepted'=>$role==='customer',
+        'identity_type'=>$role==='worker'?'Philippine National ID':null,'identity_evidence'=>$role==='worker'?$evidence:null,'capture_method'=>$role==='worker'?'manual_upload':null];
+};
 if(($argv[1]??'')==='race-register') {try{registerVerifiedAccount($pdo,json_decode(stream_get_contents(STDIN),true));echo 'created';}catch(DomainException $e){echo 'rejected';}exit;}
 if(($argv[1]??'')==='race-reset') {try{$a=json_decode(stream_get_contents(STDIN),true);consumeAccountToken($pdo,$a['token'],'reset',$a['password']);echo 'changed';}catch(DomainException $e){echo 'rejected';}exit;}
 $GLOBALS['FIXITPRO_TEST_MAIL_TRANSPORT']=static fn()=>true;
@@ -45,11 +59,10 @@ $verifiedBefore=$worker['email_verified_at'];consumeAccountToken($pdo,$token,'ve
 $q=$pdo->prepare('SELECT email_verified_at,is_verified FROM users WHERE id=?');$q->execute([$worker['id']]);$row=$q->fetch();authCheck($row['email_verified_at']===$verifiedBefore&&(int)$row['is_verified']===0,'legacy verification preserves verified timestamp and worker approval');
 $q=$pdo->prepare('SELECT * FROM users WHERE id=?');$q->execute([$customer['id']]);$current=$q->fetch();$reset=bin2hex(random_bytes(32));
 $pdo->prepare('INSERT INTO password_resets(user_id,token_hash,expires_at) VALUES (?,?,DATE_ADD(NOW(),INTERVAL 30 MINUTE))')->execute([$customer['id'],hash('sha256',$reset)]);
-$pdo->prepare('INSERT INTO trusted_devices(user_id,token_hash,expires_at) VALUES (?,?,DATE_ADD(NOW(),INTERVAL 30 DAY))')->execute([$customer['id'],hash('sha256',random_bytes(32))]);
 authCheck(authReject(fn()=>consumeAccountToken($pdo,$reset,'reset','short')),'recovery cannot weaken registration password minimum');
 $procs=[];for($i=0;$i<2;$i++){$log=tmpfile();$p=proc_open([PHP_BINARY,__FILE__,'race-reset'],[0=>['pipe','r'],1=>$log,2=>$log],$pipes);fwrite($pipes[0],json_encode(['token'=>$reset,'password'=>'ConcurrentResetPassword!']));fclose($pipes[0]);$procs[]=[$p,$log];}
 $out=[];foreach($procs as[$p,$log]){$exit=proc_close($p);rewind($log);$out[]=trim(stream_get_contents($log));fclose($log);authCheck($exit===0,'concurrent reset finishes safely');}sort($out);authCheck($out===['changed','rejected'],'reset token changes password exactly once under concurrent requests');
-$q=$pdo->prepare('SELECT COUNT(*) AS total,SUM(expires_at>NOW()) AS active FROM trusted_devices WHERE user_id=?');$q->execute([$customer['id']]);$devices=$q->fetch();authCheck((int)$devices['total']===1&&(int)$devices['active']===0,'reset expires trusted devices without deleting records');
+$q=$pdo->prepare('SELECT password FROM users WHERE id=?');$q->execute([$customer['id']]);$passRow=$q->fetch();authCheck(password_verify('ConcurrentResetPassword!',$passRow['password']),'reset token updates account password safely');
 foreach(['not-token',[],str_repeat('a',64)]as$invalid)authCheck(authReject(fn()=>consumeAccountToken($pdo,$invalid,'reset','SyntheticPassword!')),'invalid reset token rejected');
 $expired=bin2hex(random_bytes(32));$pdo->prepare('INSERT INTO password_resets(user_id,token_hash,expires_at) VALUES (?,?,NOW())')->execute([$customer['id'],hash('sha256',$expired)]);authCheck(authReject(fn()=>consumeAccountToken($pdo,$expired,'reset','SyntheticPassword!')),'token rejected at stored expiry boundary');
 foreach(['//attacker.invalid','/customer/../admin/dashboard.php','/customer/%2f%2fattacker.invalid','/worker/dashboard.php','https://attacker.invalid']as$target)authCheck(safeAuthRedirect($target,'customer')===null,'unsafe or cross-role customer redirect rejected');

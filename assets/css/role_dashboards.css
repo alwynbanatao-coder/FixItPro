@@ -1,0 +1,321 @@
+/* Worker and administrator dashboards: task navigation and compact secondary data. */
+@media (max-width: 768px) {
+  /* The address row becomes a column here; its desktop flex basis must not become height. */
+  .active-job-location-box > div:first-child {
+    flex: 0 1 auto !important;
+  }
+}
+.role-dashboard-jumps {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  flex-wrap: wrap;
+  margin: -.35rem 0 1.15rem;
+}
+
+.role-dashboard-jumps a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .55rem;
+  min-height: 40px;
+  padding: .45rem .8rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-size: .82rem;
+  font-weight: 650;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.role-dashboard-jumps a:focus-visible {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .role-dashboard-jumps a:hover {
+    border-color: var(--color-primary);
+    color: var(--color-primary);
+  }
+}
+
+.role-dashboard-jumps a span {
+  min-width: 1.4rem;
+  padding: .05rem .3rem;
+  border-radius: 999px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.role-worker-quote-entry .btn,
+.active-job-quick-actions .role-worker-quote-action {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+  line-height: 1.35;
+}
+.role-worker-quote-entry .btn { box-sizing: border-box; }
+
+#activeJobHandoffSection,
+#incoming-requests,
+#today-title,
+#pending-cash-acknowledgments,
+#workerOnboarding,
+#needs-attention-title,
+#admin-recent-bookings { scroll-margin-top: 5.5rem; }
+
+.role-dashboard-details {
+  min-width: 0;
+  margin-bottom: 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-card);
+}
+
+.role-dashboard-details > summary {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  min-height: 48px;
+  padding: .7rem 1rem;
+  color: var(--text-primary);
+  font-size: .95rem;
+  font-weight: 700;
+  cursor: pointer;
+  list-style: none;
+}
+
+.role-dashboard-details > summary::-webkit-details-marker { display: none; }
+.role-dashboard-details > summary::after {
+  content: '⌄';
+  margin-left: .35rem;
+  color: var(--color-primary);
+  font-size: 1.2rem;
+  line-height: 1;
+  transition: transform .15s ease;
+}
+.role-dashboard-details[open] > summary::after { transform: rotate(180deg); }
+.role-dashboard-details > summary span {
+  margin-left: auto;
+  color: var(--text-muted);
+  font-size: .8rem;
+  font-weight: 500;
+}
+.role-dashboard-details > summary:not(:has(span))::after { margin-left: auto; }
+.role-dashboard-details > summary:focus-visible,
+.role-dashboard-jumps a:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.role-worker-requests.is-empty #incoming-requests {
+  padding: .8rem 1rem;
+}
+.role-worker-requests.is-empty #incoming-requests > .flex-between {
+  margin-bottom: .25rem;
+}
+.role-worker-requests.is-empty #incoming-requests .empty-state {
+  padding: .25rem 0 !important;
+  text-align: left;
+}
+.role-worker-requests.is-empty #incoming-requests .empty-state .icon,
+.role-worker-requests.is-empty #incoming-requests .empty-state h3 {
+  display: none;
+}
+.role-worker-requests.is-empty #incoming-requests .empty-state p {
+  margin: 0;
+  font-size: .84rem;
+}
+
+.role-worker-performance > .kpi-grid,
+.role-worker-performance > .worker-payment-summary-strip {
+  margin: 0 1rem 1rem;
+}
+.role-worker-performance .kpi-card,
+.role-worker-performance .worker-payment-summary-card {
+  padding: .9rem 1rem;
+}
+.role-worker-earnings > .motion-disclosure-shell > section { margin: 0 !important; border: 0; box-shadow: none; }
+.role-worker-earnings > .motion-disclosure-shell > section > .flex-between h2 { font-size: 1rem; }
+
+.role-admin-heading { margin-bottom: .9rem; }
+.role-admin-attention { border: 1px solid var(--border); }
+.role-admin-audit > .table-wrapper { margin: 0; border: 0; box-shadow: none; }
+.role-admin-audit > .table-wrapper .table-header { padding-top: .25rem; }
+.role-admin-trends > .admin-charts-row { padding: 0 1rem 1rem; margin: 0; }
+.role-admin-heading ~ .kpi-grid .kpi-card { padding: 1rem 1.1rem; }
+.role-admin-heading ~ .kpi-grid .kpi-value { font-size: 1.7rem; }
+.role-admin-heading ~ .admin-charts-row .chart-wrap { height: 190px; }
+.role-admin-heading ~ .admin-summary-row .card { padding: 1rem; }
+
+@media (max-width: 640px) {
+  .role-worker-quote-entry .btn { display: flex; width: 100%; min-height: 44px; padding: .65rem .8rem; }
+  .active-job-quick-actions .role-worker-quote-action { grid-column: 1 / -1; }
+  .role-dashboard-jumps {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    margin: -.25rem 0 .9rem;
+    padding: 0 0 .35rem;
+    scrollbar-width: thin;
+    scroll-snap-type: x proximity;
+  }
+  .role-dashboard-jumps a { flex: 0 0 auto; min-height: 44px; scroll-snap-align: start; }
+  .role-dashboard-details > summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .role-dashboard-details > summary span { grid-column: 1; grid-row: 2; margin-left: 0; }
+  .role-dashboard-details > summary::after { grid-column: 2; grid-row: 1 / span 2; margin-left: .5rem; align-self: center; }
+  .role-admin-heading ~ .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: .65rem !important; }
+  .role-admin-heading ~ .kpi-grid .kpi-card { min-width: 0; padding: .8rem; }
+  .role-admin-heading ~ .kpi-grid .kpi-icon { display: none; }
+  .role-admin-heading ~ .kpi-grid .kpi-label { font-size: .72rem; }
+  .role-admin-heading ~ .kpi-grid .kpi-info { min-width: 0; overflow-wrap: anywhere; }
+  .role-admin-heading ~ .kpi-grid .kpi-value { font-size: 1.35rem; }
+  .role-worker-performance > .kpi-grid,
+  .role-worker-performance > .worker-payment-summary-strip { margin: 0 .7rem .7rem; }
+  #activeJobHandoffSection { padding: 1rem; }
+
+  #admin-recent-bookings { overflow: hidden; }
+  #admin-recent-bookings .table-header { flex-direction: row; align-items: center; gap: .5rem; }
+  #admin-recent-bookings .table-header .btn { width: auto; flex: 0 0 auto; }
+  #admin-recent-bookings table,
+  #admin-recent-bookings tbody { display: block; width: 100%; min-width: 0 !important; }
+  #admin-recent-bookings thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  #admin-recent-bookings tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas: 'number date' 'service status' 'customer worker';
+    gap: .45rem .75rem;
+    padding: .9rem 1rem;
+    border-bottom: 1px solid var(--border);
+  }
+  #admin-recent-bookings tbody tr:last-child { border-bottom: 0; }
+  #admin-recent-bookings[data-collapsed="1"] tbody tr:nth-child(n+4) { display: none; }
+  #admin-recent-bookings .admin-recent-expand {
+    display: block;
+    width: calc(100% - 2rem);
+    margin: .65rem 1rem .9rem;
+    min-height: 44px;
+  }
+  #admin-recent-bookings tbody td {
+    display: block;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    overflow-wrap: anywhere;
+  }
+  #admin-recent-bookings tbody td:nth-child(1) { grid-area: number; }
+  #admin-recent-bookings tbody td:nth-child(2) { grid-area: service; font-weight: 650; }
+  #admin-recent-bookings tbody td:nth-child(3) { grid-area: customer; }
+  #admin-recent-bookings tbody td:nth-child(4) { grid-area: worker; }
+  #admin-recent-bookings tbody td:nth-child(5) { grid-area: status; justify-self: end; text-align: right; }
+  #admin-recent-bookings tbody td:nth-child(6) { grid-area: date; text-align: right; }
+  #admin-recent-bookings tbody td:nth-child(3)::before,
+  #admin-recent-bookings tbody td:nth-child(4)::before {
+    display: block;
+    margin-bottom: .1rem;
+    color: var(--text-muted);
+    font-size: .7rem;
+    font-weight: 650;
+    text-transform: uppercase;
+    letter-spacing: .03em;
+  }
+  #admin-recent-bookings tbody td:nth-child(3)::before { content: 'Customer'; }
+  #admin-recent-bookings tbody td:nth-child(4)::before { content: 'Worker'; }
+
+  .role-admin-attention .table-wrapper { overflow: hidden; }
+  .role-admin-attention table,
+  .role-admin-attention tbody { display: block; width: 100%; min-width: 0 !important; }
+  .role-admin-attention thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .role-admin-attention tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas: 'booking scheduled' 'reason reason' 'service service' 'customer worker' 'action action';
+    gap: .45rem .75rem;
+    padding: 1rem;
+    border-bottom: 1px solid var(--border);
+  }
+  .role-admin-attention tbody tr:last-child { border-bottom: 0; }
+  .role-admin-attention tbody td { display: block; min-width: 0; padding: 0; border: 0; overflow-wrap: anywhere; }
+  .role-admin-attention tbody td:nth-child(1) { grid-area: booking; font-weight: 700; }
+  .role-admin-attention tbody td:nth-child(2) { grid-area: reason; color: var(--text-secondary); }
+  .role-admin-attention tbody td:nth-child(3) { grid-area: service; }
+  .role-admin-attention tbody td:nth-child(4) { grid-area: customer; }
+  .role-admin-attention tbody td:nth-child(5) { grid-area: worker; }
+  .role-admin-attention tbody td:nth-child(6) { grid-area: scheduled; text-align: right; }
+  .role-admin-attention tbody td:nth-child(7) { grid-area: action; padding-top: .35rem; }
+  .role-admin-attention tbody td:nth-child(7) form { min-width: 0 !important; }
+  .role-admin-attention tbody td:nth-child(4)::before,
+  .role-admin-attention tbody td:nth-child(5)::before {
+    display: block;
+    color: var(--text-muted);
+    font-size: .7rem;
+    font-weight: 650;
+    text-transform: uppercase;
+  }
+  .role-admin-attention tbody td:nth-child(4)::before { content: 'Customer'; }
+  .role-admin-attention tbody td:nth-child(5)::before { content: 'Worker'; }
+}
+
+@media (min-width: 769px) {
+  #admin-recent-bookings .admin-recent-expand { display: none; }
+}
+/* Approved action-first customer home. Discovery lives in Book a service. */
+.customer-home-grid { display:grid; grid-template-columns:minmax(0,1.48fr) minmax(285px,.86fr); gap:1.25rem; align-items:start; }
+.customer-home-main { display:grid; grid-template-columns:minmax(0,1fr); gap:1.25rem; min-width:0; }
+.customer-home-recent { min-width:0; }
+.customer-home-grid h2 { font-size:1.2rem; margin:0 0 .75rem; }
+.home-next-action { padding:1.5rem; }
+.home-next-action h2 { margin:.65rem 0; }
+.home-next-action p { color:var(--text-secondary); margin-bottom:1rem; }
+.home-next-action .btn { margin-top:1rem; }
+.home-category-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:.6rem; }
+.home-category { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:.5rem; padding:1rem .4rem; min-height:88px; border:1px solid var(--border); border-radius:var(--radius-lg); background:var(--bg-card); color:var(--text-primary); text-align:center; font-size:.85rem; font-weight:600; }
+.home-category svg { color:var(--color-primary-text); }
+.home-category small { font-weight:400; font-size:.72rem; color:var(--text-secondary); }
+.home-category:hover,.home-category:focus-visible { border-color:var(--color-primary); }
+.home-pending-actions { padding:1.25rem; }
+.home-action-row { display:flex; flex-wrap:wrap; justify-content:space-between; gap:.5rem; padding:.75rem 0; border-top:1px solid var(--border); }
+.home-action-row span:last-child { color:var(--text-secondary); font-size:.85rem; }
+.customer-home-grid .customer-active-card { margin:0; }
+.customer-home-grid .customer-active-actions { display:flex; flex-wrap:wrap; }
+.customer-home-grid .customer-active-actions .btn { flex:0 1 auto; white-space:normal; overflow:visible; }
+@media(max-width:1100px) { .customer-home-grid { grid-template-columns:minmax(0,1fr); } }
+@media(max-width:480px) { .home-category-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .home-category { min-height:80px; } }
+@media(max-width:480px) {
+  .customer-home-grid .customer-active-card { min-width:0; }
+  .customer-home-grid .customer-active-body { min-width:0; }
+  .customer-home-grid .customer-active-actions { min-width:0; max-width:100%; }
+  .customer-home-grid .customer-active-actions .btn { flex:1 1 auto; min-width:0; }
+}
+.worker-page-header { align-items:center; }
+.worker-page-header h1 { margin-bottom:.25rem; }
+.worker-page-header .worker-avail-controls { flex-wrap:wrap; }
+.admin-review-workspace { margin-bottom:1rem; }
+.admin-review-workspace h2 { margin:0; font-size:1.2rem; }
+.admin-review-links { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.55rem; }
+.admin-review-links a { display:flex; align-items:center; gap:.5rem; padding:.8rem; border:1px solid var(--border); border-radius:9px; color:var(--text-primary); min-width:0; }
+.admin-review-links a:hover,.admin-review-links a:focus-visible { border-color:var(--color-primary); }
+.admin-review-links a svg { flex:none; color:var(--color-primary-text); }
+.admin-review-links a strong { margin-left:auto; font-variant-numeric:tabular-nums; }
+@media(max-width:900px) { .admin-review-links { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-width:560px) { .admin-review-links { grid-template-columns:minmax(0,1fr); } }

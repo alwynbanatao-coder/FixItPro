@@ -1,4 +1,12 @@
-﻿
+
+-- ============================================================
+-- RETIRED / OBSOLETE SCHEMA SNAPSHOT (AUD-02 GUARD)
+-- Do NOT execute this file against any database.
+-- Canonical fresh-install schema: db/install.sql
+-- ============================================================
+SIGNAL SQLSTATE '45000'
+    SET MESSAGE_TEXT = 'OBSOLETE SCRIPT GUARD: db/schema_reconciled.sql is retired. Use db/install.sql on a new empty database instead.';
+
 /*!40101 SET @OLD_CHARACTER_SET_CLIENT=@@CHARACTER_SET_CLIENT */;
 /*!40101 SET @OLD_CHARACTER_SET_RESULTS=@@CHARACTER_SET_RESULTS */;
 /*!40101 SET @OLD_COLLATION_CONNECTION=@@COLLATION_CONNECTION */;
@@ -18,8 +26,9 @@
 -- Tables are ordered by dependency (no forward FK references).
 -- ============================================================
 
-CREATE DATABASE IF NOT EXISTS `skilledworkers` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-USE `skilledworkers`;
+-- [RETIRED GUARD] Disabled hardcoded database target to prevent live DB mutation:
+-- CREATE DATABASE IF NOT EXISTS `skilledworkers` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+-- USE `skilledworkers`;
 
 CREATE TABLE IF NOT EXISTS `users` (
   `id` int(11) NOT NULL AUTO_INCREMENT,

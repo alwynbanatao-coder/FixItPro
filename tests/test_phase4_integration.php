@@ -11,7 +11,10 @@ $load=function(int $id)use($pdo){$q=$pdo->prepare('SELECT * FROM bookings WHERE 
 $user=$pdo->query('SELECT * FROM users WHERE id='.$ids['worker'])->fetch();$wp=$pdo->query('SELECT * FROM worker_profiles WHERE id='.$profile)->fetch();
 $check(!workerOnboardingSummary($pdo,$user,$wp)['ready'],'approval alone does not imply services/hours are configured');
 $pdo->prepare('INSERT INTO worker_services(worker_id,category_id) VALUES (?,1)')->execute([$profile]);for($day=0;$day<7;$day++)$pdo->prepare("INSERT INTO worker_schedule(worker_id,weekday,is_working,start_time,end_time) VALUES (?,?,1,'08:00','20:00')")->execute([$profile,$day]);
-$summary=workerOnboardingSummary($pdo,$user,$wp);$check($summary['ready'],'existing approval/services/hours produce advisory readiness');$check(str_contains($summary['availability'],'advance'),'offline advance availability remains valid');$check($summary['pending_certifications']===0,'no new mandatory certification rule');
+$check(!workerOnboardingSummary($pdo,$user,$wp)['ready'],'saved service pin is required for complete setup');
+$pdo->prepare('UPDATE worker_profiles SET service_lat=?,service_lng=? WHERE id=?')->execute([10.6765,122.9509,$profile]);
+$wp=$pdo->query('SELECT * FROM worker_profiles WHERE id='.$profile)->fetch();
+$summary=workerOnboardingSummary($pdo,$user,$wp);$check($summary['ready'],'approval/services/hours/public pin produce advisory readiness');$check(str_contains($summary['availability'],'advance'),'offline advance availability remains valid');$check($summary['pending_certifications']===0,'no new mandatory certification rule');
 $date=date('Y-m-d',strtotime('+10 days'));$svc=new BookingService($pdo,$ids['customer'],'customer');$created=$svc->createBooking($ids['customer'],$ids['worker'],1,$date.' 08:00:00','Synthetic coordinated integration job','Synthetic Bacolod address',10.6765,122.9509,null,true,2,true);$bookingId=(int)$created['booking_id'];
 $check($load($bookingId)['status']==='pending','existing booking creation remains pending');$before=$load($bookingId);
 $request=bin2hex(random_bytes(16));$first=sendBookingMessage($pdo,$ids['customer'],$bookingId,'Synthetic customer message',$request);$again=sendBookingMessage($pdo,$ids['customer'],$bookingId,'Synthetic customer message',$request);
@@ -32,7 +35,7 @@ $raceRequest=bin2hex(random_bytes(16));$jobs=[];for($i=0;$i<2;$i++){$out=tmpfile
 foreach($jobs as[$process,$out]){$exit=proc_close($process);rewind($out);$result=trim(stream_get_contents($out));fclose($out);$check($exit===0&&$result==='sent','concurrent send retry completes safely');}
 $q=$pdo->prepare('SELECT COUNT(*) FROM messages WHERE booking_id=?');$q->execute([$bookingId]);$check((int)$q->fetchColumn()===3,'concurrent retry creates exactly one additional message');
 $workerSvc=new BookingService($pdo,$ids['worker'],'worker');$customerSvc=new BookingService($pdo,$ids['customer'],'customer');$proposal=date('Y-m-d',strtotime('+11 days')).' 13:00:00';
-$workerSvc->reschedule($load($bookingId),$proposal);$customerSvc->rejectReschedule($load($bookingId));$workerSvc->reschedule($load($bookingId),$proposal);
+$workerSvc->acceptBooking($load($bookingId));$workerSvc->reschedule($load($bookingId),$proposal);$customerSvc->rejectReschedule($load($bookingId));$workerSvc->reschedule($load($bookingId),$proposal);
 $q=$pdo->prepare("SELECT COUNT(*) FROM notifications WHERE user_id=? AND title='Reschedule Requested' AND dedupe_key LIKE ?");$q->execute([$ids['customer'],'booking:'.$bookingId.':%']);$check((int)$q->fetchColumn()===2,'distinct repeated proposal events each notify customer once');
 $customerSvc->acceptReschedule($load($bookingId));$after=$load($bookingId);foreach(['hourly_rate_snapshot','minimum_billable_hours_snapshot','estimated_duration_hours','estimated_labor_cost','pricing_method']as$key)$check($before[$key]===$after[$key],'integrated messaging/rescheduling preserves '.$key);
 $check($after['status']==='accepted'&&$after['travel_started_at']===null,'reschedule acceptance does not start travel or tracking');

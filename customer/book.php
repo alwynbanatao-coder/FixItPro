@@ -2,12 +2,22 @@
 require_once __DIR__ . '/includes/book_helpers.php';
 
 $pageTitle = 'Book a Service';
+$bookingDraft = $bookingDraft ?? [];
+$bookingErrorField = $bookingErrorField ?? '';
+$bookingOutcomeUnknown = $bookingOutcomeUnknown ?? false;
+$draftHasPin = serviceCoordinatesValid($bookingDraft['lat'] ?? null, $bookingDraft['lng'] ?? null)
+    && isWithinBacolodBoundary($bookingDraft['lat'], $bookingDraft['lng']);
+$draftSchedule = explode(' ', $bookingDraft['scheduled_at'] ?? '', 2);
+$draftDate = preg_match('/\A\d{4}-\d{2}-\d{2}\z/', $draftSchedule[0]) ? $draftSchedule[0] : date('Y-m-d');
+$draftSlot = substr($draftSchedule[1] ?? '', 0, 5);
+$durationChoices = range(1, 8);
+$draftDuration = $bookingDraft['duration_hours'] ?? '2';
+if (!in_array($draftDuration, array_map('strval', $durationChoices), true)) $draftDuration = '2';
 include __DIR__ . '/../includes/header.php';
 ?>
 
-<!-- Leaflet CSS -->
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="<?= BASE_URL ?>/assets/css/booking.css?v=<?= filemtime(__DIR__ . '/../assets/css/booking.css') ?>">
+<link rel="stylesheet" href="<?= BASE_URL ?>/assets/css/worker_profile_modal.css?v=<?= filemtime(__DIR__ . '/../assets/css/worker_profile_modal.css') ?>">
 
 <?php if ($confirmedBooking): ?>
 <div class="booking-page-container" style="padding-top:1.5rem;">
@@ -16,9 +26,9 @@ include __DIR__ . '/../includes/header.php';
       <?= svgIcon('checkmark', 36) ?>
     </div>
     <span class="badge badge-warning" style="font-size:0.8rem;padding:4px 10px;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:0.75rem;display:inline-block;">
-      Pending Worker Confirmation
+      <?= e(($confirmedBooking['status'] ?? 'pending') === 'pending' ? 'Pending worker response' : 'See current status in Booking History') ?>
     </span>
-    <h1 style="font-size:1.75rem;margin-bottom:0.5rem;color:var(--text-primary);">Booking Request Submitted!</h1>
+    <h1 style="font-size:1.75rem;margin-bottom:0.5rem;color:var(--text-primary);">Booking request received</h1>
     <p style="color:var(--text-muted);font-size:0.95rem;max-width:520px;margin:0 auto 1.5rem;">
       Your request for <strong><?= e($confirmedBooking['category_name'] ?: 'Home Repair') ?></strong> has been sent to <strong><?= e($confirmedBooking['worker_name']) ?></strong>.
     </p>
@@ -79,7 +89,7 @@ include __DIR__ . '/../includes/header.php';
 
       <div style="margin-bottom:1rem;">
         <div style="font-size:0.75rem;color:var(--text-muted);text-transform:uppercase;font-weight:600;">Job Description / Notes</div>
-        <div style="color:var(--text-secondary);margin-top:2px;white-space:pre-wrap;font-style:italic;background:var(--bg-card);padding:0.75rem;border-radius:var(--radius-sm);border:1px solid var(--border);"><?= e($confirmedBooking['notes']) ?></div>
+        <div style="color:var(--text-secondary);margin-top:2px;white-space:pre-wrap;font-style:italic;background:var(--bg-card);padding:0.75rem;border-radius:var(--radius-sm);border:1px solid var(--border);"><?= e($confirmedBooking['notes'] ?? '') ?></div>
       </div>
 
       <?php if (!empty($confirmedBooking['job_photo'])): ?>
@@ -92,45 +102,47 @@ include __DIR__ . '/../includes/header.php';
       <?php endif; ?>
     </div>
 
+    <?php if (($confirmedBooking['status'] ?? 'pending') === 'pending'): ?>
     <!-- Next Steps Timeline -->
     <div class="next-steps-timeline">
       <div style="font-weight:700;font-size:0.95rem;color:var(--text-primary);margin-bottom:0.5rem;">What Happens Next:</div>
       <div class="timeline-item">
         <span class="timeline-step-num">1</span>
         <div>
-          <strong style="color:var(--text-primary);">Worker Notification:</strong>
-          <span style="color:var(--text-muted);font-size:0.85rem;"> <?= e($confirmedBooking['worker_name']) ?> has been notified via instant notification.</span>
+          <strong style="color:var(--text-primary);">Request pending:</strong>
+          <span style="color:var(--text-muted);font-size:0.85rem;"> The worker will review your request. Your appointment is not confirmed until they accept. You don’t need to pay now.</span>
         </div>
       </div>
       <div class="timeline-item">
         <span class="timeline-step-num">2</span>
         <div>
           <strong style="color:var(--text-primary);">Acceptance / Reschedule:</strong>
-          <span style="color:var(--text-muted);font-size:0.85rem;"> You will receive an update once the worker accepts your booking or requests a reschedule.</span>
+          <span style="color:var(--text-muted);font-size:0.85rem;"> The worker can accept, decline or suggest a different time. Check Booking History for a response or expiry.</span>
         </div>
       </div>
       <div class="timeline-item">
         <span class="timeline-step-num">3</span>
         <div>
           <strong style="color:var(--text-primary);">Onsite Service:</strong>
-          <span style="color:var(--text-muted);font-size:0.85rem;"> The worker arrives at your Bacolod City service location at the scheduled appointment time.</span>
+          <span style="color:var(--text-muted);font-size:0.85rem;"> If the worker accepts, follow the booking for travel and arrival updates.</span>
         </div>
       </div>
       <div class="timeline-item">
         <span class="timeline-step-num">4</span>
         <div>
           <strong style="color:var(--text-primary);">Cash Payment:</strong>
-          <span style="color:var(--text-muted);font-size:0.85rem;"> Pay directly in cash upon satisfactory completion of the repair work.</span>
+          <span style="color:var(--text-muted);font-size:0.85rem;"> Arrange payment directly with the worker in cash after the work is complete.</span>
         </div>
       </div>
     </div>
 
+    <?php endif; ?>
     <!-- Action CTAs -->
     <div style="display:flex;justify-content:center;gap:1rem;flex-wrap:wrap;">
       <a href="<?= BASE_URL ?>/customer/history.php" class="btn btn-primary btn-lg" style="display:inline-flex;align-items:center;gap:8px;">
         <?= svgIcon('clipboard', 18) ?> View in My Bookings
       </a>
-      <a href="<?= BASE_URL ?>/customer/book.php" class="btn btn-ghost btn-lg">
+      <a href="<?= BASE_URL ?>/customer/<?= !empty($specificCutover) ? 'discover.php' : 'book.php' ?>" class="btn btn-ghost btn-lg">
         Book Another Service
       </a>
       <a href="<?= BASE_URL ?>/customer/dashboard.php" class="btn btn-ghost btn-lg">
@@ -138,6 +150,19 @@ include __DIR__ . '/../includes/header.php';
       </a>
     </div>
 
+  </div>
+</div>
+<?php elseif (!empty($legacyCutoverBlocked)): ?>
+<div class="booking-page-container" style="padding-top:1.5rem;">
+  <div class="card" style="max-width:640px;margin:0 auto;padding:2rem;">
+    <div class="alert alert-danger alert-persistent" role="alert" style="margin-bottom:1.25rem;"><?= e($error) ?></div>
+    <p style="color:var(--text-secondary);margin-bottom:1.25rem;">
+      Select one or more specific services to compare qualified workers and send a fixed-price quotation request.
+    </p>
+    <div style="display:flex;gap:.75rem;flex-wrap:wrap;">
+      <a href="<?= BASE_URL ?>/customer/discover.php" class="btn btn-primary">Go to Specific-Service Discovery</a>
+      <a href="<?= BASE_URL ?>/quotation_requests.php" class="btn btn-secondary">My Quotation Requests</a>
+    </div>
   </div>
 </div>
 <?php else: ?>
@@ -156,7 +181,12 @@ include __DIR__ . '/../includes/header.php';
   </div>
 
   <?php if ($error): ?>
-  <div class="alert alert-danger mb-3" id="globalErrorAlert" role="alert"><?= e($error) ?><?php if (!$preselectedWorker): ?> <a href="#filterCategory">Choose a service and worker</a>.<?php endif; ?></div>
+  <div class="alert alert-danger alert-persistent mb-3" id="globalErrorAlert" role="alert" tabindex="-1" data-error-field="<?= e($bookingErrorField) ?>"><?= e($error) ?><?php if ($bookingOutcomeUnknown): ?> <a href="<?= BASE_URL ?>/customer/history.php">Open Booking History</a>.<?php elseif (!$preselectedWorker): ?> <a href="#filterCategory">Choose a service and worker</a>.<?php endif; ?></div>
+  <?php endif; ?>
+  <?php if ($profileStorageReady && !$profileComplete): ?>
+  <div class="alert alert-warning" role="status" style="margin-bottom:1rem;">
+    Complete your saved address and confirm its map pin in <a href="<?= BASE_URL ?>/customer/profile.php?setup=1">My Profile</a> before sending a booking request.
+  </div>
   <?php endif; ?>
 
   <!-- ── 3-STEP GUIDED WIZARD PROGRESS ──────────────────────────── -->
@@ -207,9 +237,9 @@ include __DIR__ . '/../includes/header.php';
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:1rem;">
         <div style="display:flex;align-items:center;gap:1rem;">
           <?php if (!empty($preselectedWorker['avatar_url'])): ?>
-            <img src="<?= e($preselectedWorker['avatar_url']) ?>" alt="<?= e($preselectedWorker['name']) ?>" style="width:54px;height:54px;border-radius:50%;object-fit:cover;border:2px solid var(--color-primary);">
+            <img src="<?= e($preselectedWorker['avatar_url']) ?>" alt="<?= e($preselectedWorker['name']) ?>" width="54" height="54" decoding="async" style="width:54px;height:54px;border-radius:50%;object-fit:cover;border:2px solid var(--color-primary);">
           <?php else: ?>
-            <div style="width:54px;height:54px;border-radius:50%;background:linear-gradient(135deg,var(--color-primary),var(--color-secondary));color:#fff;font-weight:700;font-size:1.4rem;display:flex;align-items:center;justify-content:center;">
+            <div style="width:54px;height:54px;border-radius:50%;background:var(--color-primary);color:#fff;font-weight:700;font-size:1.4rem;display:flex;align-items:center;justify-content:center;">
               <?= strtoupper(substr($preselectedWorker['name'], 0, 1)) ?>
             </div>
           <?php endif; ?>
@@ -223,14 +253,14 @@ include __DIR__ . '/../includes/header.php';
               <span class="avail-indicator-badge <?= !empty($preselectedWorker['is_available']) && empty($preselectedWorker['is_busy']) ? 'available' : 'unavailable' ?>" style="font-size:0.7rem;"><?= e($preselectedWorker['status_label']) ?></span>
             </h3>
             <div style="font-size:0.85rem;color:var(--text-muted);margin-top:2px;">
-              <?= $preselectedWorker['location_type'] === 'saved' ? 'Saved service-area location · ' : 'Service location not set · ' ?>
+              Service area: Bacolod City ·
               <?= !empty($preselectedWorker['services_names']) ? e($preselectedWorker['services_names']) . ' · ' : '' ?>
-              <span style="color:#F59E0B;display:inline-flex;align-items:center;gap:2px;"><?= svgIcon('star', 12) ?> <?= (int)($preselectedWorker['review_count'] ?? 0) > 0 ? number_format($preselectedWorker['avg_rating'], 1) : 'No customer reviews yet' ?></span> (<?= (int)($preselectedWorker['review_count'] ?? 0) ?> reviews) · ₱<?= number_format($preselectedWorker['hourly_rate'], 0) ?>/hr · <?= (int)$preselectedWorker['total_jobs'] ?> jobs completed
+              <span class="worker-rating-text" style="display:inline-flex;align-items:center;gap:2px;"><?= svgIcon('star', 12) ?> <?= (int)($preselectedWorker['review_count'] ?? 0) > 0 ? number_format($preselectedWorker['avg_rating'], 1) : 'No customer reviews yet' ?></span> (<?= (int)($preselectedWorker['review_count'] ?? 0) ?> reviews) · ₱<?= number_format($preselectedWorker['hourly_rate'], 2) ?>/hr · ₱<?= number_format($preselectedWorker['hourly_rate'] * ($preselectedWorker['minimum_billable_hours'] ?? 1), 2) ?> minimum labor (<?= (float)($preselectedWorker['minimum_billable_hours'] ?? 1) ?> h) · <?= (int)$preselectedWorker['total_jobs'] ?> jobs completed
             </div>
           </div>
         </div>
         <div style="display:flex;gap:0.5rem;align-items:center;">
-          <a href="<?= BASE_URL ?>/customer/worker_profile.php?id=<?= (int)$preselectedWorker['id'] ?>" target="_blank" class="btn btn-ghost btn-sm">View Full Profile</a>
+          <a href="<?= BASE_URL ?>/customer/worker_profile.php?id=<?= (int)$preselectedWorker['id'] ?>" target="_blank" class="btn btn-ghost btn-sm" onclick="openWorkerProfileModal(<?= (int)$preselectedWorker['id'] ?>); return false;">View Full Profile</a>
           <button type="button" class="btn btn-ghost btn-sm" onclick="clearPreselectedWorker()">Choose Different Worker</button>
           <button type="button" class="btn btn-primary" onclick="confirmPreselectedWorker()">
             Continue with <?= e(explode(' ', $preselectedWorker['name'])[0]) ?> →
@@ -241,14 +271,15 @@ include __DIR__ . '/../includes/header.php';
     <?php endif; ?>
 
     <!-- Search & Filter Bar (Service, Date, Time Slot) -->
+    <p class="booking-help booking-filter-help">Choose a service, start time and estimated work duration. Times are in Philippine time. A match means you can send a request; the worker still needs to accept it.</p>
     <div class="step1-filter-bar">
       <div class="filter-inputs-row">
         <!-- Service Filter -->
         <div class="filter-item-wrap">
-          <label for="filterCategory" style="white-space:nowrap;margin:0;display:flex;align-items:center;gap:5px;">
-            <?= svgIcon('wrench', 15) ?> <span>Service:</span>
+          <label for="filterCategory">
+            <?= svgIcon('wrench', 15) ?> <span>Service</span>
           </label>
-          <select id="filterCategory" class="form-control" style="width:auto;min-width:170px;font-size:0.88rem;" onchange="onCategoryFilterChange()">
+          <select id="filterCategory" class="form-control" onchange="onCategoryFilterChange()">
             <option value="">All Services</option>
             <?php foreach ($categories as $c): ?>
             <option value="<?= $c['id'] ?>" <?= ($preCatId === (int)$c['id']) ? 'selected' : '' ?>><?= e($c['name']) ?></option>
@@ -258,47 +289,56 @@ include __DIR__ . '/../includes/header.php';
 
         <!-- Date Filter -->
         <div class="filter-item-wrap">
-          <label for="filterBookingDate" style="white-space:nowrap;margin:0;display:flex;align-items:center;gap:5px;">
-            <?= svgIcon('calendar', 15) ?> <span>Date:</span>
+          <label for="filterBookingDate">
+            <?= svgIcon('calendar', 15) ?> <span>Date</span>
           </label>
-          <input type="date" id="filterBookingDate" class="form-control" style="width:auto;font-size:0.88rem;padding:0.4rem 0.65rem;" min="<?= date('Y-m-d') ?>" max="<?= date('Y-m-d', strtotime('+30 days')) ?>" value="<?= date('Y-m-d') ?>" onchange="onScheduleFilterChange()">
+          <input type="date" id="filterBookingDate" class="form-control" min="<?= date('Y-m-d') ?>"<?= (defined('BOOKING_MAX_HORIZON_DAYS') && (int)BOOKING_MAX_HORIZON_DAYS > 0) ? ' max="' . date('Y-m-d', strtotime('+' . (int)BOOKING_MAX_HORIZON_DAYS . ' days')) . '"' : '' ?> value="<?= e($draftDate) ?>" onchange="onScheduleFilterChange()">
         </div>
 
         <!-- Time Slot Filter -->
         <div class="filter-item-wrap">
-          <label for="filterBookingSlot" style="white-space:nowrap;margin:0;display:flex;align-items:center;gap:5px;">
-            <?= svgIcon('clock', 15) ?> <span>Slot:</span>
+          <label for="filterBookingSlot">
+            <?= svgIcon('clock', 15) ?> <span>Start time</span>
           </label>
-          <select id="filterBookingSlot" class="form-control" style="width:auto;min-width:140px;font-size:0.88rem;" onchange="onScheduleFilterChange()">
-            <option value="" selected>Choose a time</option>
+          <select id="filterBookingSlot" class="form-control" onchange="onScheduleFilterChange()">
+            <option value="">Choose a time</option>
             <?php foreach (BookingService::STANDARD_SLOTS as $slot): ?>
-            <option value="<?= e($slot) ?>"><?= e(date('h:i A', strtotime($slot))) ?></option>
+            <option value="<?= e($slot) ?>" <?= $slot === $draftSlot ? 'selected' : '' ?>><?= e(date('h:i A', strtotime($slot))) ?></option>
+            <?php endforeach; ?>
+          </select>
+        </div>
+        <div class="filter-item-wrap">
+          <label for="searchDurationSelect">Estimated duration</label>
+          <select id="searchDurationSelect" class="form-control" onchange="bookingDurationChanged(this)">
+            <?php foreach ($durationChoices as $hours): ?>
+              <option value="<?= $hours ?>" <?= (string)$hours === $draftDuration ? 'selected' : '' ?>><?= $hours ?> hour<?= $hours > 1 ? 's' : '' ?></option>
             <?php endforeach; ?>
           </select>
         </div>
       </div>
 
-      <div style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap;">
-        <!-- View Toggle (Split, List, Map) -->
-        <div class="view-toggle-group" id="viewToggleGroup" role="group" aria-label="Worker results layout">
-          <button type="button" class="view-toggle-btn active" id="btnViewSplit" aria-pressed="true" onclick="switchViewMode('split')" title="Map and list split view">
-            <?= svgIcon('grid', 14) ?> Split View
-          </button>
-          <button type="button" class="view-toggle-btn" id="btnViewList" aria-pressed="false" onclick="switchViewMode('list')" title="List view only">
-            <?= svgIcon('clipboard', 14) ?> List Only
-          </button>
-          <button type="button" class="view-toggle-btn" id="btnViewMap" aria-pressed="false" onclick="switchViewMode('map')" title="Map view only">
-            <?= svgIcon('pin', 14) ?> Map Only
-          </button>
-        </div>
-      </div>
     </div>
 
     <!-- Map & List Layout -->
+    <aside class="live-quote-estimator" id="bookingLiveQuoteEstimator" aria-live="polite">
+      <div class="live-quote-estimator-main">
+        <span class="live-quote-estimator-eyebrow">Live Quotation Summary</span>
+        <span class="live-quote-estimator-summary" id="bookingEstSummary">Select a service category, date, and start time to preview your booking estimate.</span>
+        <span class="live-quote-estimator-notice" id="bookingEstNotice">Itemized quotation &amp; service scope are confirmed before work begins. Verified Bacolod City workers only.</span>
+      </div>
+      <div class="live-quote-estimator-price">
+        <strong class="live-quote-estimator-range" id="bookingEstRange">Pending selection</strong>
+        <span class="live-quote-estimator-meta" id="bookingEstMeta">Cash settled after completion</span>
+      </div>
+    </aside>
+    <p id="discoverySummary" class="search-summary" aria-live="polite"></p>
+    <p id="bookingMapNotice" class="booking-help" role="status"></p>
+    <p id="bookingSearchFeedback" class="booking-help" role="status"></p>
     <div class="step1-grid view-split" id="step1Grid">
       <!-- Left: Interactive Map -->
-      <div class="card map-card-wrapper" style="padding:0;min-height:540px;position:relative;">
-        <div id="bookingMap" style="width:100%;height:100%;min-height:540px;"></div>
+      <div class="card map-card-wrapper" style="padding:0;position:relative;">
+        <div id="bookingMap" style="width:100%;height:100%;"></div>
+        <button type="button" id="btnExpandBookingMap" class="btn btn-ghost btn-sm map-expand-toggle" aria-expanded="false" style="position:absolute;top:12px;right:12px;z-index:1001;background:var(--bg-card);border:1px solid var(--border);">Expand Map</button>
         
         <!-- Floating overlay status -->
         <div id="mapOverlayStatus" style="position:absolute;top:14px;left:50%;transform:translateX(-50%);z-index:1000;background:var(--bg-card);border:1px solid var(--border);padding:0.5rem 1.25rem;border-radius:999px;box-shadow:var(--shadow-md);display:flex;align-items:center;gap:0.5rem;max-width:90%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
@@ -317,7 +357,7 @@ include __DIR__ . '/../includes/header.php';
       <div class="card worker-scroll-list-card" style="padding:1.25rem;">
         <h3 id="bookingStepHeading1" style="margin-bottom:0.75rem;font-size:1.15rem;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
           <span>Available Workers</span>
-          <small id="workerCountLabel" style="font-size:0.8rem;color:var(--text-muted);font-weight:normal;">Loading...</small>
+          <small id="workerCountLabel" role="status" style="font-size:0.875rem;color:var(--text-muted);font-weight:normal;">Loading...</small>
         </h3>
 
         <!-- DSS Sort Toggle Bar -->
@@ -326,7 +366,7 @@ include __DIR__ . '/../includes/header.php';
             <?= svgIcon('sliders', 14) ?> Sort:
           </label>
           <select id="dssSortSelect" class="form-control" style="font-size:0.78rem;padding:3px 8px;height:auto;max-width:180px;" onchange="onSortChange()">
-            <option value="recommended" selected>Ranking Score</option>
+            <option value="recommended" selected>Recommended</option>
             <option value="rating">Highest Rated</option>
             <option value="distance">Closest Distance</option>
             <option value="price_low">Lowest Hourly Rate</option>
@@ -346,13 +386,13 @@ include __DIR__ . '/../includes/header.php';
   <!-- ═══════════════════════════════════════════════════════════ -->
   <!-- FORM WRAPPER FOR STEP 2 & STEP 3                           -->
   <!-- ═══════════════════════════════════════════════════════════ -->
-  <form method="POST" action="" id="bookingMainForm" enctype="multipart/form-data">
+  <form method="POST" action="" id="bookingMainForm" class="no-loader" novalidate enctype="multipart/form-data">
     <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
     <input type="hidden" name="action" value="confirm_booking">
-    <input type="hidden" name="idempotency_token" value="<?= e($_SESSION['booking_idempotency_token'] ?? ($_SESSION['booking_idempotency_token'] = bin2hex(random_bytes(16)))) ?>">
-    <input type="hidden" name="worker_id" id="postWorkerId" value="<?= $preselectedWorker ? (int)$preselectedWorker['id'] : (int)($_POST['worker_id'] ?? 0) ?>">
-    <input type="hidden" name="lat" id="postLat">
-    <input type="hidden" name="lng" id="postLng">
+    <input type="hidden" name="idempotency_token" value="<?= e(http_response_code() !== 409 && preg_match('/\A[0-9a-f]{32}\z/', $submittedIdempotencyToken ?? '') ? $submittedIdempotencyToken : bin2hex(random_bytes(16))) ?>">
+    <input type="hidden" name="worker_id" id="postWorkerId" value="<?= (int)($preselectedWorker['id'] ?? 0) ?>">
+    <input type="hidden" name="lat" id="postLat" value="<?= e($prefillLat ?? '') ?>">
+    <input type="hidden" name="lng" id="postLng" value="<?= e($prefillLng ?? '') ?>">
 
     <!-- ═══════════════════════════════════════════════════════════ -->
     <!-- STEP 2: JOB DETAILS & SCHEDULE                              -->
@@ -364,11 +404,11 @@ include __DIR__ . '/../includes/header.php';
         <div class="card mb-3" style="padding:1rem 1.25rem;background:var(--bg-secondary);border:1px solid var(--border);">
           <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.75rem;">
             <div style="display:flex;align-items:center;gap:0.75rem;">
-              <div id="step2WorkerAvatar" style="width:42px;height:42px;border-radius:50%;background:linear-gradient(135deg,var(--color-primary),var(--color-secondary));color:#fff;font-weight:700;font-size:1.1rem;display:flex;align-items:center;justify-content:center;">
+              <div id="step2WorkerAvatar" style="width:42px;height:42px;border-radius:50%;background:var(--color-primary);color:#fff;font-weight:700;font-size:1.1rem;display:flex;align-items:center;justify-content:center;">
                 W
               </div>
               <div>
-                <div style="font-size:0.72rem;color:var(--text-muted);text-transform:uppercase;font-weight:600;">Selected Professional</div>
+                <div style="font-size:0.75rem;color:var(--text-muted);text-transform:uppercase;font-weight:600;">Selected Professional</div>
                 <strong id="step2WorkerName" style="font-size:1.05rem;color:var(--text-primary);">Worker Name</strong>
                 <span id="step2WorkerMeta" style="font-size:0.82rem;color:var(--text-muted);margin-left:6px;">₱0/hr</span>
                 <div id="step2WorkerStatus" style="font-size:.78rem;color:var(--text-secondary);margin-top:3px;"></div>
@@ -383,7 +423,6 @@ include __DIR__ . '/../includes/header.php';
             Confirm Service Location &amp; Provider Terms
           </h3>
 
-          <div id="step2ValidationAlert" class="alert alert-danger alert-persistent" style="display:none;margin-bottom:1.25rem;"></div>
 
           <!-- Selected Appointment Recap -->
           <div class="card mb-4" style="padding:1rem 1.25rem;background:var(--bg-secondary);border:1px solid var(--border);">
@@ -391,9 +430,9 @@ include __DIR__ . '/../includes/header.php';
               <div style="display:flex;align-items:center;gap:0.75rem;">
                 <div style="color:var(--color-primary);"><?= svgIcon('calendar', 24) ?></div>
                 <div>
-                  <div style="font-size:0.72rem;color:var(--text-muted);text-transform:uppercase;font-weight:600;">Selected Appointment Time</div>
+                  <div style="font-size:0.75rem;color:var(--text-muted);text-transform:uppercase;font-weight:600;">Selected Appointment Time</div>
                   <strong id="step2AppointmentDisplay" style="font-size:1rem;color:var(--text-primary);">Loading appointment...</strong>
-                  <div id="step2AppointmentSubtext" style="font-size:0.75rem;color:#10B981;margin-top:2px;">Slot verified with worker availability</div>
+                  <div id="step2AppointmentSubtext" style="font-size:0.75rem;color:#10B981;margin-top:2px;">Requested time · subject to worker acceptance</div>
                 </div>
               </div>
               <button type="button" class="btn btn-ghost btn-sm" onclick="goToStep(1)">Change Time</button>
@@ -417,10 +456,21 @@ include __DIR__ . '/../includes/header.php';
 
           <!-- 2. Job Description -->
           <div class="form-group mb-3">
-            <label for="inputJobDescription" style="font-weight:600;display:flex;align-items:center;gap:6px;">
-              <?= svgIcon('clipboard', 16) ?> Detailed Job Description *
-            </label>
-            <textarea id="inputJobDescription" name="description" class="form-control" rows="3" placeholder="Describe the problem, specific symptoms, or requirements so the worker can prepare appropriate tools..." required></textarea>
+            <div class="job-desc-header">
+              <label for="inputJobDescription" style="font-weight:600;display:flex;align-items:center;gap:6px;margin-bottom:0;">
+                <?= svgIcon('clipboard', 16) ?> Detailed Job Description *
+              </label>
+              <span id="jobDescWordBadge" class="job-desc-badge">0/5 words</span>
+            </div>
+            <p class="booking-help" style="margin-top:0.15rem;margin-bottom:0.4rem;font-size:0.8125rem;">Describe the problem, its location, and any important details the worker should know.</p>
+            <textarea id="inputJobDescription" name="description" class="form-control" rows="3" placeholder="Describe the problem, its location, and any important details the worker should know so they can prepare..." required><?= e($bookingDraft['description'] ?? '') ?></textarea>
+            <div class="job-desc-progress-track">
+              <div id="jobDescProgressBar" class="job-desc-progress-bar"></div>
+            </div>
+            <div class="job-desc-status">
+              <span id="jobDescRemainingWords">5 more words required</span>
+              <span id="jobDescStatusIndicator" class="job-desc-status-valid"><?= svgIcon('checkmark', 14) ?> Minimum reached</span>
+            </div>
           </div>
 
           <!-- 3. Optional Job Photo Upload -->
@@ -428,22 +478,22 @@ include __DIR__ . '/../includes/header.php';
             <label style="font-weight:600;display:flex;align-items:center;gap:6px;">
               <?= svgIcon('camera', 16) ?> Optional Job Photo
             </label>
-            <div class="job-photo-dropzone" id="jobPhotoDropzone" onclick="document.getElementById('inputJobPhoto').click()" tabindex="0" role="button" aria-label="Upload job photo">
-              <input type="file" id="inputJobPhoto" name="job_photo" accept="image/jpeg,image/png,image/webp" style="display:none;" onchange="handleJobPhotoSelected(this)">
-              <div id="jobPhotoEmptyPrompt">
-                <div style="color:var(--color-primary);margin-bottom:6px;"><?= svgIcon('camera', 28) ?></div>
-                <div style="font-weight:600;font-size:0.9rem;color:var(--text-primary);">Click to upload a photo of the repair area</div>
-                <div style="font-size:0.75rem;color:var(--text-muted);margin-top:2px;">JPG, PNG, or WebP up to 5MB (Optional)</div>
-              </div>
+            <?php if (!empty($bookingDraft) && !empty($_FILES['job_photo']['name'])): ?>
+              <p class="booking-help">Choose the photo again if you want to include it. Browsers can’t restore file selections.</p>
+            <?php endif; ?>
+            <input type="file" id="inputJobPhoto" name="job_photo" accept="image/jpeg,image/png,image/webp" hidden onchange="handleJobPhotoSelected(this)">
+            <button type="button" class="job-photo-dropzone" id="jobPhotoDropzone" onclick="document.getElementById('inputJobPhoto').click()" aria-describedby="bookingPhotoHint">
+              Choose a job photo
+            </button>
+            <p class="booking-help" id="bookingPhotoHint">Optional. JPG, PNG or WebP up to 5 MB.</p>
               <div id="jobPhotoPreviewContainer" style="display:none;align-items:center;gap:12px;text-align:left;">
-                <img id="jobPhotoPreviewImg" src="" alt="Job photo preview" style="width:60px;height:60px;border-radius:6px;object-fit:cover;border:1px solid var(--border);">
+                <img id="jobPhotoPreviewImg" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'/%3E" alt="Job photo preview" style="width:60px;height:60px;border-radius:6px;object-fit:cover;border:1px solid var(--border);">
                 <div style="flex:1;min-width:0;">
-                  <div id="jobPhotoFileName" style="font-weight:600;font-size:0.85rem;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">photo.jpg</div>
+                  <div id="jobPhotoFileName" style="font-weight:600;font-size:0.875rem;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">photo.jpg</div>
                   <div id="jobPhotoFileSize" style="font-size:0.75rem;color:var(--text-muted);">1.2 MB</div>
                 </div>
-                <button type="button" class="btn btn-ghost btn-sm" onclick="clearJobPhoto(event)" style="color:#EF4444;font-size:0.8rem;">Remove</button>
+                <button type="button" class="btn btn-ghost btn-sm" onclick="clearJobPhoto(event)" style="color:var(--color-danger);font-size:0.875rem;min-height:44px;min-width:44px;display:inline-flex;align-items:center;justify-content:center;">Remove</button>
               </div>
-            </div>
           </div>
 
           <!-- 4. Service Address Details -->
@@ -452,10 +502,22 @@ include __DIR__ . '/../includes/header.php';
               <?= svgIcon('pin', 16) ?> Service Location (Bacolod City Only) *
             </label>
 
-            <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(240px, 1fr));gap:0.75rem;">
+            <?php if ($hasSavedCustomerAddress): ?>
+            <div role="group" aria-label="Choose a booking destination" style="display:flex;gap:.5rem;flex-wrap:wrap;margin:.5rem 0 .75rem;">
+              <button type="button" class="btn btn-secondary btn-sm" id="useSavedBookingAddress" aria-pressed="true">Use My Saved Address</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="useAnotherBookingAddress" aria-pressed="false">Use Another Address</button>
+            </div>
+            <p class="form-text" id="bookingAddressChoiceHint">Your saved address is prefilled. Confirm the destination for this booking or choose another one.</p>
+            <?php endif; ?>
+
+            <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(min(100%, 240px), 1fr));gap:0.75rem;">
               <div>
-                <label for="inputStreet" style="font-size:0.8rem;color:var(--text-muted);font-weight:600;">Street Address / Landmark *</label>
-                <input type="text" id="inputStreet" name="street" class="form-control" value="<?= e($prefillStreet) ?>" placeholder="e.g. 123 Lacson St, near CityMall" required oninput="updateLiveSummary()">
+                <label for="inputHouse" style="font-size:0.8rem;color:var(--text-muted);font-weight:600;">House No. / Block / Lot / Unit (optional)</label>
+                <input type="text" id="inputHouse" name="address" class="form-control" maxlength="250" value="<?= e($prefillHouse) ?>" placeholder="e.g. Block 2 Lot 5" oninput="updateLiveSummary()">
+              </div>
+              <div>
+                <label for="inputStreet" style="font-size:0.8rem;color:var(--text-muted);font-weight:600;">Street / Purok / Sitio / Subdivision *</label>
+                <input type="text" id="inputStreet" name="street" class="form-control" minlength="8" value="<?= e($prefillStreet) ?>" placeholder="e.g. Lacson Street or Purok San Jose" required oninput="updateLiveSummary()">
               </div>
               <div>
                 <label for="inputBarangay" style="font-size:0.8rem;color:var(--text-muted);font-weight:600;">Barangay *</label>
@@ -468,11 +530,13 @@ include __DIR__ . '/../includes/header.php';
               </div>
             </div>
             <small style="color:var(--text-muted);font-size:0.75rem;margin-top:6px;display:block;">
-              Service is restricted to Bacolod City. Drop a pin or enter your street and barangay. Address-only bookings have no confirmed GPS destination and require manual arrival verification.
+              Enter the service address and select its exact map pin within Bacolod City.
             </small>
+            <p id="bookingGeocodeStatus" role="status" aria-live="polite" class="form-text">For privacy, your address is not sent to a public lookup. Select and check the exact map pin yourself.</p>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="goToStep(1)">Set pin and refresh workers</button>
             <label style="display:block;margin:1rem 0;color:var(--text-secondary)">
-              <input type="checkbox" name="destination_confirmed" value="1">
-              I confirm the map pin is the exact service destination. Without an exact pin, arrival requires customer or administrator confirmation.
+              <input type="checkbox" id="destination" name="destination_confirmed" value="1" required <?= $draftHasPin && ($bookingDraft['destination_confirmed'] ?? '') === '1' ? 'checked' : '' ?>>
+              I confirm this address and map pin identify the exact service destination within Bacolod City for this booking.
             </label>
           </div>
 
@@ -510,13 +574,13 @@ include __DIR__ . '/../includes/header.php';
         <div class="card mb-3" style="padding:1rem 1.25rem;background:var(--bg-secondary);border:1px solid var(--border);">
           <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.75rem;">
             <div style="display:flex;align-items:center;gap:0.75rem;">
-              <div id="step3WorkerAvatar" style="width:46px;height:46px;border-radius:50%;background:linear-gradient(135deg,var(--color-primary),var(--color-secondary));color:#fff;font-weight:700;font-size:1.15rem;display:flex;align-items:center;justify-content:center;overflow:hidden;">
+              <div id="step3WorkerAvatar" style="width:46px;height:46px;border-radius:50%;background:var(--color-primary);color:#fff;font-weight:700;font-size:1.15rem;display:flex;align-items:center;justify-content:center;overflow:hidden;">
                 W
               </div>
               <div>
                 <div style="font-size:0.72rem;color:var(--text-muted);text-transform:uppercase;font-weight:600;">Selected Worker</div>
                 <strong id="step3WorkerName" style="font-size:1.05rem;color:var(--text-primary);">Worker Name</strong>
-                <span id="step3ServiceBadge" style="font-size:0.82rem;color:var(--color-primary);font-weight:600;margin-left:6px;">Service</span>
+                <span id="step3ServiceBadge" style="font-size:0.875rem;font-weight:600;margin-left:6px;">Service</span>
                 <div id="step3WorkerRateDisplay" style="font-size:0.78rem;color:var(--text-secondary);margin-top:2px;">₱0.00 / hr</div>
               </div>
             </div>
@@ -551,7 +615,7 @@ include __DIR__ . '/../includes/header.php';
 
           <div id="step3PhotoPreviewWrapper" style="display:none;margin-top:0.75rem;">
             <div style="font-size:0.75rem;color:var(--text-muted);text-transform:uppercase;font-weight:600;margin-bottom:4px;">Attached Job Photo</div>
-            <img id="step3ReviewPhoto" src="" alt="Attached job photo" style="max-height:120px;border-radius:var(--radius-sm);border:1px solid var(--border);object-fit:cover;">
+            <img id="step3ReviewPhoto" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'/%3E" alt="Attached job photo" style="max-height:120px;border-radius:var(--radius-sm);border:1px solid var(--border);object-fit:cover;">
           </div>
         </div>
 
@@ -573,13 +637,13 @@ include __DIR__ . '/../includes/header.php';
                 <label for="estimatedDurationSelect" style="font-weight:600;font-size:0.85rem;margin-bottom:4px;display:block;">
                   Estimated Job Duration *
                 </label>
-                <select id="estimatedDurationSelect" name="duration_hours" class="form-control" style="font-weight:600;font-size:0.95rem;" onchange="bookingDurationChanged()">
-                  <?php for ($hours = 1; $hours <= 8; $hours++): ?>
-                  <option value="<?= $hours ?>" <?= (string)($hours) === (is_string($_POST['duration_hours'] ?? null) ? $_POST['duration_hours'] : '2') ? 'selected' : '' ?>><?= $hours ?> hour<?= $hours > 1 ? 's' : '' ?></option>
-                  <?php endfor; ?>
+                <select id="estimatedDurationSelect" name="duration_hours" class="form-control" style="font-weight:600;font-size:0.95rem;" onchange="bookingDurationChanged(this)">
+                  <?php foreach ($durationChoices as $hours): ?>
+                  <option value="<?= $hours ?>" <?= (string)$hours === $draftDuration ? 'selected' : '' ?>><?= $hours ?> hour<?= $hours > 1 ? 's' : '' ?></option>
+                  <?php endforeach; ?>
                 </select>
                 <small style="font-size:0.72rem;color:var(--text-muted);display:block;margin-top:3px;">
-                  Select expected work duration. Final billing reflects agreed work.
+                  Choose how much time to reserve. Discuss any additional time and compensation directly with the worker.
                 </small>
               </div>
 
@@ -606,16 +670,16 @@ include __DIR__ . '/../includes/header.php';
             <div style="display:flex;justify-content:space-between;padding:0.75rem 1rem;background:var(--bg-card);border-bottom:1px solid var(--border);font-size:0.88rem;">
               <span style="color:var(--text-secondary);">
                 Estimated Labor Cost
-                <span id="calcMinTag" style="display:none;margin-left:6px;font-size:0.72rem;padding:2px 6px;background:rgba(245,158,11,0.15);color:#D97706;border-radius:4px;font-weight:600;">Minimum Applied</span>
+                <span id="calcMinTag" style="display:none;margin-left:6px;font-size:0.75rem;padding:2px 6px;background:rgba(245,158,11,0.12);color:var(--color-warning);border-radius:var(--radius-xs);font-weight:600;">Minimum Applied</span>
               </span>
               <span id="calcRowLabor" style="font-weight:600;color:var(--text-primary);">₱0.00</span>
             </div>
             <div style="display:flex;justify-content:space-between;align-items:center;padding:1rem;background:var(--bg-secondary);">
               <div>
                 <div style="font-weight:700;font-size:1.05rem;color:var(--text-primary);">Total Estimated Cost</div>
-                <div style="font-size:0.74rem;color:var(--text-muted);margin-top:2px;">Labor estimate based on worker rate rules</div>
+                <div style="font-size:0.75rem;color:var(--text-muted);margin-top:2px;">Labor estimate based on worker rate rules</div>
               </div>
-              <div id="calcRowTotal" style="font-size:1.5rem;font-weight:800;color:#10B981;font-family:monospace;">
+              <div id="calcRowTotal" style="font-size:1.5rem;font-weight:800;color:var(--color-success);font-family:monospace;">
                 ₱0.00
               </div>
             </div>
@@ -624,28 +688,56 @@ include __DIR__ . '/../includes/header.php';
           <!-- Mandatory Disclaimers -->
           <div style="display:flex;flex-direction:column;gap:0.75rem;">
             <!-- Important Notice -->
-            <div style="padding:0.85rem 1rem;background:rgba(59,130,246,0.06);border:1px solid rgba(59,130,246,0.2);border-radius:var(--radius-sm);font-size:0.82rem;color:var(--text-secondary);line-height:1.5;">
+            <div style="padding:0.875rem 1rem;background:var(--bg-card);border:1px solid var(--border);border-left:3px solid var(--color-primary);border-radius:var(--radius-sm);font-size:0.875rem;color:var(--text-secondary);line-height:1.5;">
               <strong style="color:var(--color-primary);display:block;margin-bottom:3px;">Important Notice:</strong>
-              This amount is an estimate based on the selected duration and the worker's pricing rules. The final cost may vary depending on the actual work required. Any additional charges must be explained and approved by the customer before the additional work begins. Materials and other additional charges are excluded unless explicitly stated.
+              This is a labor estimate based on the booked rate and minimum charge; it excludes materials. Discuss any additional time and compensation directly with the worker.
             </div>
 
             <!-- Payment Method -->
-            <div style="padding:0.85rem 1rem;background:rgba(16,185,129,0.06);border:1px solid rgba(16,185,129,0.25);border-radius:var(--radius-sm);font-size:0.82rem;color:var(--text-secondary);line-height:1.5;display:flex;align-items:flex-start;gap:10px;">
-              <div style="color:#10B981;flex-shrink:0;margin-top:2px;"><?= svgIcon('checkmark', 16) ?></div>
+            <div style="padding:0.875rem 1rem;background:var(--bg-card);border:1px solid var(--border);border-left:3px solid var(--color-success);border-radius:var(--radius-sm);font-size:0.875rem;color:var(--text-secondary);line-height:1.5;display:flex;align-items:flex-start;gap:10px;">
+              <div style="color:var(--color-success);flex-shrink:0;margin-top:2px;"><?= svgIcon('checkmark', 16) ?></div>
               <div>
-                <strong style="color:#10B981;display:block;margin-bottom:3px;">Payment Method: Cash upon completion.</strong>
-                Pay the worker directly after the job is completed, based on the final amount agreed upon by both parties.
+                <strong style="color:var(--color-success);display:block;margin-bottom:3px;">Payment Method: Cash upon completion.</strong>
+                Arrange payment directly with the worker in cash after the work is complete. FixItPro does not verify the payment.
               </div>
             </div>
           </div>
 
         </div>
 
+        <div id="bookingSubmitStatus" class="booking-help" role="status"></div>
+        <a id="bookingCheckHistory" href="<?= BASE_URL ?>/customer/history.php" target="_blank" rel="noopener" hidden>Check Booking History (opens in a new tab)</a>
+        <?php if ($cancellationPolicy): ?>
+          <fieldset class="card booking-policy-card" aria-labelledby="bookingPolicyTitle">
+            <div class="booking-policy-header">
+              <div class="booking-policy-title-wrap">
+                <span class="booking-policy-icon-badge" aria-hidden="true"><?= svgIcon('shield', 18) ?></span>
+                <h3 id="bookingPolicyTitle" class="booking-policy-title">Booking Cancellation Policy</h3>
+              </div>
+              <span class="booking-policy-version-badge" title="Active policy version">v<?= e($cancellationPolicy['version']) ?></span>
+            </div>
+            <p id="cancellationPolicySummary" class="booking-policy-summary"><?= e($cancellationPolicy['summary']) ?></p>
+            <div class="booking-policy-link-row">
+              <a href="<?= BASE_URL ?>/terms.php?policy_version=<?= rawurlencode($cancellationPolicy['version']) ?>" target="_blank" rel="noopener" class="booking-policy-link">
+                <span class="booking-policy-link-icon" aria-hidden="true"><?= svgIcon('document', 14) ?></span>
+                <span>Read full cancellation policy</span>
+                <span class="policy-link-ext">(opens in a new tab)</span>
+              </a>
+            </div>
+            <input type="hidden" name="cancellation_policy_version" value="<?= e($cancellationPolicy['version']) ?>">
+            <label for="cancellationPolicyAgreement" class="checkbox-label booking-policy-agreement-wrap">
+              <input type="checkbox" id="cancellationPolicyAgreement" name="cancellation_policy_agreed" value="1"
+                     class="booking-policy-checkbox"
+                     aria-required="true" aria-describedby="cancellationPolicySummary">
+              <span class="booking-policy-label-text">I have read and agree to the booking cancellation policy.</span>
+            </label>
+          </fieldset>
+        <?php endif; ?>
         <!-- Step 3 Action Navigation -->
         <div class="mobile-sticky-bar" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:1rem;padding-top:1.5rem;border-top:1px solid var(--border);margin-top:1.5rem;">
           <button type="button" class="btn btn-ghost" onclick="goToStep(2)">← Back to Schedule &amp; Address</button>
-          <button type="submit" class="btn btn-primary btn-lg" id="btnConfirmBook" style="background:#10B981;border-color:#10B981;box-shadow:0 4px 14px 0 rgba(16,185,129,0.39);display:inline-flex;align-items:center;gap:8px;">
-            <?= svgIcon('checkmark', 18) ?> Confirm &amp; Submit Booking
+          <button type="submit" class="btn btn-primary btn-lg" id="btnConfirmBook" <?= $bookingOutcomeUnknown || $cancellationPolicyUnavailable || ($profileStorageReady && !$profileComplete) ? 'disabled' : '' ?> style="display:inline-flex;align-items:center;gap:8px;">
+            <?= svgIcon('checkmark', 18) ?> Send Booking Request
           </button>
         </div>
 
@@ -653,9 +745,9 @@ include __DIR__ . '/../includes/header.php';
     </div>
   </form>
 
+  <?php include __DIR__ . '/../includes/worker_profile_modal.php'; ?>
+
 </div>
-  <!-- Leaflet JS -->
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <!-- Booking config injected from PHP -->
   <script>
   window.BOOKING_CONFIG = {
@@ -663,9 +755,18 @@ include __DIR__ . '/../includes/header.php';
       categories: <?= json_encode($categories) ?>,
       preselectedWorker: <?= json_encode($preselectedWorker) ?>,
       preselectedCategory: <?= (int)$preCatId ?>,
+      restoringDraft: <?= $bookingDraft ? 'true' : 'false' ?>,
       bacolodPolygon: <?= json_encode(getBacolodBoundaryPolygon()) ?>,
-      customerLat: <?= !empty($user['lat']) ? (float)$user['lat'] : 'null' ?>,
-      customerLng: <?= !empty($user['lng']) ? (float)$user['lng'] : 'null' ?>,
+      barangayCoords: <?= json_encode(getBacolodBarangayCoordinates()) ?>,
+      customerLat: <?= $prefillLat !== null ? (float)$prefillLat : 'null' ?>,
+      customerLng: <?= $prefillLng !== null ? (float)$prefillLng : 'null' ?>,
+      savedCustomerAddress: <?= $hasSavedCustomerAddress ? json_encode([
+          'street' => $customerProfile['address'],
+          'barangay' => $customerProfile['default_barangay'],
+          'house' => customerProfileAddressParts($customerProfile)['house'],
+          'lat' => (float)$customerProfile['default_lat'],
+          'lng' => (float)$customerProfile['default_lng'],
+      ], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) : 'null' ?>,
       svgIcons: {
           hourglass16: <?= json_encode(svgIcon('hourglass', 16)) ?>,
           hourglass14: <?= json_encode(svgIcon('hourglass', 14)) ?>,
@@ -680,7 +781,7 @@ include __DIR__ . '/../includes/header.php';
   };
   </script>
   <script src="<?= BASE_URL ?>/assets/js/service_area.js"></script>
+  <script src="<?= BASE_URL ?>/assets/js/worker_profile_modal.js?v=<?= filemtime(__DIR__ . '/../assets/js/worker_profile_modal.js') ?>"></script>
   <script src="<?= BASE_URL ?>/assets/js/booking.js?v=<?= filemtime(__DIR__ . '/../assets/js/booking.js') ?>"></script>
 <?php endif; ?>
-
 <?php include __DIR__ . '/../includes/footer.php'; ?>

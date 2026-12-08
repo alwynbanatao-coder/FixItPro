@@ -40,7 +40,7 @@ const telemetry=`window.__fixes=[];window.__saved=[];window.__tag='first';window
   const accepted=await worker.evaluate(`fetch('${base}/api/job_action.php',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'accept',booking_id:${fixture.booking},csrf_token:${JSON.stringify(fixture.worker_csrf)}})}).then(r=>r.json()).then(r=>r.success)`);assert.equal(accepted,true);
   assert.equal(control('state').status,'accepted');control('schedule_today');
   await customer.navigate('/customer/tracking.php?id='+fixture.booking);await wait(customer,'!!document.getElementById("trackingStatusHeading")','waiting travel view');
-  await capture(customer,'waiting-travel','#trackingStatusHeading',text=>assert.match(text,/Waiting for Worker to Start/));
+  await capture(customer,'waiting-travel','#trackingStatusHeading',text=>assert.match(text,/Waiting for the worker to start travel\./));
   await worker.navigate('/worker/dashboard.php?booking_id='+fixture.booking);await wait(worker,'!!document.getElementById("travelStartForm")','travel form');
   assert.equal(await worker.evaluate('window.__fixes.length'),0,'accepted booking without travel does not collect GPS');
   await worker.evaluate(`SwalDark.fire=async()=>({isConfirmed:true});document.getElementById('travelStartForm').requestSubmit();`);
