@@ -9,11 +9,15 @@
 
 # Local credentials and environment
 /includes/config.local.php
+/test_env.php
 .env
 .env.*
 !.env.example
 *.pem
 *.key
+*.p12
+*.pfx
+*.mobileprovision
 
 # IDE
 .vscode/
@@ -27,22 +31,30 @@
 Thumbs.db
 
 # Runtime storage and logs
+/storage/**
+!/storage/.htaccess
+!/storage/index.php
+!/storage/.gitkeep
 /storage/*.txt
 /storage/*.log
 /storage/private/
 /storage/logs/
+/logs/
 *.log
 /error_log
 
 # Uploaded user content
-/assets/uploads/**
-!/assets/uploads/**/
+/assets/uploads/
+!/assets/uploads/.htaccess
 !/assets/uploads/**/.htaccess
 !/assets/uploads/**/.gitkeep
 
 # Database backups, not source migrations
 /backups/
 /db/backups/
+/db/skilledworkers.sql
+/db/*dump*.sql
+/db/*export*.sql
 *.sql.gz
 *.sql.zip
 *.dump
@@ -62,11 +74,27 @@ Thumbs.db
 # Scratch and temporary files
 /scratch/**
 !/scratch/.htaccess
+/audit/
+/archive/
+/output/
 /tmp/
 /temp/
 /.cache/
+__pycache__/
+*.py[cod]
+
+# Local agent/browser tooling and generated evidence
+/.agents/
+/.codex/
+/.impeccable/
+/.playwright-cli/
+/test-results/
 
 # Test output
 /coverage/
 /test-results/
 .phpunit.result.cache
+/.playwright-cli/
+/output/
+
+tests/output/

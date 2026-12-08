@@ -169,7 +169,11 @@ WHERE b.notes IN (
 
 UPDATE worker_profiles wp
 JOIN users u ON u.id = wp.user_id
-SET wp.total_jobs = (
+SET wp.avg_rating = COALESCE((
+        SELECT ROUND(AVG(r.rating), 2) FROM reviews r
+        WHERE r.worker_id = u.id AND r.is_hidden = 0
+    ), 0.00),
+    wp.total_jobs = (
         SELECT COUNT(*) FROM bookings b
         WHERE b.worker_id = u.id AND b.status = 'completed'
     ),

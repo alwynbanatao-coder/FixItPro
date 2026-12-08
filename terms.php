@@ -1,12 +1,42 @@
 <?php
 require_once __DIR__ . '/includes/config.php';
 $pageTitle = 'Terms of Service';
+$requestedPolicy = $_GET['policy_version'] ?? null;
+if ($requestedPolicy !== null) {
+    require_once __DIR__ . '/includes/db.php';
+    require_once __DIR__ . '/includes/classes/BookingCancellation.php';
+    $policy = null;
+    try {
+        if (is_string($requestedPolicy) && preg_match('/\A[A-Za-z0-9._-]{1,40}\z/', $requestedPolicy)
+            && BookingCancellation::installed(getDB())) {
+            $policy = BookingCancellation::policy(getDB(), $requestedPolicy);
+        }
+    } catch (Throwable $error) {
+        error_log('Cancellation policy could not be read.');
+    }
+    if (!$policy) http_response_code(404);
+    $pageTitle = 'Booking Cancellation Policy';
+    require __DIR__ . '/includes/header.php';
+    ?>
+    <main class="legal-page" id="main-content" tabindex="-1"><div class="legal-inner">
+        <h1>Booking Cancellation Policy</h1>
+        <?php if ($policy): ?>
+            <p>Version <?= e($policy['version']) ?></p>
+            <div style="white-space:pre-wrap;overflow-wrap:anywhere"><?= e($policy['policy_text']) ?></div>
+        <?php else: ?>
+            <p>This version of the booking cancellation policy is unavailable.</p>
+        <?php endif; ?>
+    </div></main>
+    <?php
+    require __DIR__ . '/includes/footer.php';
+    return;
+}
 $pageDescription = 'Rules for using FixItPro accounts, bookings, travel tracking, and dispute reporting.';
 $contactIsPlaceholder = str_ends_with(strtolower(LEGAL_CONTACT_EMAIL), '.invalid');
 require_once __DIR__ . '/includes/header.php';
 ?>
-<section class="section" style="padding:48px 0;">
-    <div class="container" style="max-width:900px;">
+<main class="legal-page" id="main-content" tabindex="-1">
+    <div class="legal-inner">
         <h1>Terms of Service</h1>
         <p>These terms summarize current FixItPro application behavior. The site operator should review them for local legal requirements before publication.</p>
 
@@ -21,7 +51,7 @@ require_once __DIR__ . '/includes/header.php';
         <p>Precise worker GPS tracking begins only after the assigned worker explicitly starts travelling for an accepted booking. It is available to that booking's customer during the authorized travel window and ends on arrival or when the booking otherwise becomes ineligible. Location may be unavailable or stale because of device permission, connectivity, or GPS conditions; the application does not guarantee continuous tracking or route accuracy. GPS arrival and approved manual-arrival review are distinct records.</p>
 
         <h2>Rates, billing, and payment</h2>
-        <p>The application records booking and billing amounts and may flag a final amount for administrator review. A displayed or stored amount is not proof that money was collected: the current application does not record payment settlement confirmation. Participants should clarify the applicable amount and settlement arrangement before work begins.</p>
+        <p>Workers provide fixed, itemized quotations for specific services before work begins. Cash is settled directly between the booking participants after completion. The application records their payment acknowledgments and may flag an amount for administrator review; an acknowledgment is not independent proof that cash changed hands. Participants should review the quotation and settlement details before work begins.</p>
 
         <h2>Reviews, complaints, and acceptable use</h2>
         <p>Reviews and complaints should be truthful, relevant to the booking, and must not contain unlawful, abusive, or unrelated material. A complaint is reviewed by an administrator; submitting it does not establish that its allegations are true. The operator may moderate content or restrict an account under applicable platform rules and recorded outcomes.</p>
@@ -37,5 +67,5 @@ require_once __DIR__ . '/includes/header.php';
             <?php endif; ?>
         </p>
     </div>
-</section>
+</main>
 <?php require_once __DIR__ . '/includes/footer.php'; ?>

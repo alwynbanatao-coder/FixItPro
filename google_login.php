@@ -3,11 +3,11 @@ require_once __DIR__ . '/includes/auth.php';
 require_once __DIR__ . '/includes/mailer.php';
 
 function startGoogleOtp(array $user): void {
-    // Valid trusted device token skips login OTP for customers and workers (admins always need OTP)
-    if ($user['role'] !== ROLE_ADMIN && verifyTrustedDeviceToken((int)$user['id'])) {
+    // Provider identity checks are unchanged; verified non-admins need no extra email OTP.
+    if ($user['role'] !== ROLE_ADMIN && !empty($user['email_verified_at'])) {
         loginUser($user);
         flash('success', 'Welcome back, ' . $user['name'] . '!');
-        $target = $_SESSION['redirect_after_login'] ?? null;
+        $target = safeAuthRedirect($_SESSION['redirect_after_login'] ?? null, $user['role']);
         unset($_SESSION['redirect_after_login']);
         if ($target) {
             redirect($target);
@@ -15,28 +15,10 @@ function startGoogleOtp(array $user): void {
         redirectToDashboard();
     }
 
-    $_SESSION['pending_user'] = $user;
-    $_SESSION['otp_mode'] = 'login';
-    $_SESSION['login_otp'] = str_pad((string)random_int(0, 999999), 6, '0', STR_PAD_LEFT);
-    $_SESSION['otp_time'] = time();
-    $_SESSION['otp_attempts'] = 0;
-
-    // Development may use the configured mail-log fallback; production requires SMTP delivery.
-    $otpHtml = '<p>Your FixItPro verification code is <strong>' . e($_SESSION['login_otp']) . '</strong>.</p><p>This code expires in 5 minutes.</p>';
-    $otpSent = false;
     try {
-        $otpSent = sendAppEmail($user['email'], 'Your FixItPro verification code', $otpHtml, APP_ENV !== 'production');
+        beginAuthOtp($user, $user['role'] === ROLE_ADMIN ? 'login' : 'email_verify');
     } catch (Throwable $e) {
-        error_log('Google login OTP delivery failed; the user can restart sign-in.');
-    }
-    if (!$otpSent) {
-        unset(
-            $_SESSION['pending_user'],
-            $_SESSION['otp_mode'],
-            $_SESSION['login_otp'],
-            $_SESSION['otp_time'],
-            $_SESSION['otp_attempts']
-        );
+        clearAuthChallenge();
         flash('error', 'Google sign-in could not send a verification code. Your account is safe; please restart Google sign-in or use your existing sign-in method.');
         redirect('/login.php');
     }

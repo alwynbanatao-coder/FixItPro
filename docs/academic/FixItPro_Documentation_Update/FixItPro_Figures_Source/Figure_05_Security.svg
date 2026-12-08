@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900">
+<rect width="1600" height="900" fill="white"/>
+<text x="55" y="61" text-anchor="start" font-family="Arial" font-size="31" font-weight="700" fill="#203247">Security architecture</text>
+<line x1="55" y1="82" x2="1545" y2="82" stroke="#A9BBC9" stroke-width="2"/>
+<text x="55" y="107" text-anchor="start" font-family="Arial" font-size="16" font-weight="400" fill="#536A7E">Controls confirmed in current PHP pages and services</text>
+<rect x="105" y="175" width="655" height="235" rx="14" fill="#EAF3F8" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="123" y="213" text-anchor="start" font-family="Arial" font-size="24" font-weight="700" fill="#255C83">Identity and session</text>
+<text x="123" y="250" text-anchor="start" font-family="Arial" font-size="21" font-weight="400" fill="#203247">Password hashing; login attempt checks; administrator email OTP;</text>
+<text x="123" y="278" text-anchor="start" font-family="Arial" font-size="21" font-weight="400" fill="#203247">session handling</text>
+<rect x="825" y="175" width="655" height="235" rx="14" fill="#EAF3F8" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="843" y="213" text-anchor="start" font-family="Arial" font-size="24" font-weight="700" fill="#255C83">Request protection</text>
+<text x="843" y="250" text-anchor="start" font-family="Arial" font-size="21" font-weight="400" fill="#203247">Role checks; CSRF tokens; input validation; route authorization</text>
+<rect x="105" y="505" width="655" height="235" rx="14" fill="#EAF3F8" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="123" y="543" text-anchor="start" font-family="Arial" font-size="24" font-weight="700" fill="#255C83">Workflow authorization</text>
+<text x="123" y="580" text-anchor="start" font-family="Arial" font-size="21" font-weight="400" fill="#203247">Booking ownership and valid state changes; cash acknowledgment</text>
+<text x="123" y="608" text-anchor="start" font-family="Arial" font-size="21" font-weight="400" fill="#203247">participation checks</text>
+<rect x="825" y="505" width="655" height="235" rx="14" fill="#E8F3F0" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="843" y="543" text-anchor="start" font-family="Arial" font-size="24" font-weight="700" fill="#255C83">Protected records</text>
+<text x="843" y="580" text-anchor="start" font-family="Arial" font-size="21" font-weight="400" fill="#203247">Private document access checks; admin audit log; notification and</text>
+<text x="843" y="608" text-anchor="start" font-family="Arial" font-size="21" font-weight="400" fill="#203247">status history</text>
+</svg>

@@ -1,206 +1,118 @@
 <?php
+ob_start();
 require_once __DIR__ . '/test_guard.php';
-require_once __DIR__ . '/../includes/db.php';
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/classes/BookingService.php';
-
-$pdo = getDB();
-echo "==> Running Worker Dispatch Automated Backend Test on " . $pdo->query('SELECT DATABASE()')->fetchColumn() . "\n";
-
-$suffix = bin2hex(random_bytes(6));
-$workerId = 0;
-$customerId = 0;
-$workerProfileId = 0;
-$categoryId = 0;
-$booking1Id = 0;
-$booking2Id = 0;
-
-function runEndpoint(string $endpoint, array $sessionData, array $postData = [], string $method = 'GET'): array {
-    $guardPath = addslashes(__DIR__ . '/test_guard.php');
-    $epPath = addslashes(dirname(__DIR__)) . $endpoint;
-    $sessExport = var_export($sessionData, true);
-    $postExport = var_export($postData, true);
-
-    $code = <<<PHP
-<?php
-putenv("DB_NAME=skilledworkers_test");
-require_once "{$guardPath}";
-session_start();
-\$_SESSION = {$sessExport};
-\$_SERVER["REQUEST_METHOD"] = "{$method}";
-\$_SERVER["REQUEST_URI"] = "{$endpoint}";
-\$_POST = {$postExport};
-ob_start();
-require "{$epPath}";
-\$raw = ob_get_clean();
-echo \$raw;
-PHP;
-
-    $tmp = tempnam(sys_get_temp_dir(), 'disp_test_') . '.php';
-    try {
-        file_put_contents($tmp, $code);
-        $cmd = 'C:\\xampp\\php\\php.exe "' . $tmp . '"';
-        exec($cmd, $outputLines, $ret);
-    } finally {
-        @unlink($tmp);
+require_once __DIR__ . '/../includes/worker_pending_requests.php';
+$pdo=getDB();
+if ($pdo->query('SELECT DATABASE()')->fetchColumn() !== getenv('DB_NAME') || !str_ends_with(DB_NAME,'_test')) throw new RuntimeException('Wrong test connection');
+if (($argv[1] ?? '') === 'control') {
+    $input=json_decode(stream_get_contents(STDIN),true);$workerId=(int)$input['worker'];
+    $q=$pdo->prepare("SELECT id FROM users WHERE id=? AND email LIKE 'dispatch31-%' AND role='worker'");$q->execute([$workerId]);
+    if(!$q->fetchColumn())throw new RuntimeException('Synthetic worker required');
+    if($input['action']==='create'){
+        $q=$pdo->prepare("INSERT INTO bookings (worker_id,customer_id,category_id,scheduled_at,address,lat,lng,created_at,pending_expires_at,estimated_duration_hours,estimated_labor_cost,hourly_rate_snapshot,minimum_billable_hours_snapshot,pricing_method,notes) VALUES (?,?,?,?,?,10.6765,122.9509,DATE_SUB(NOW(),INTERVAL 2 HOUR),?,2,700,350,2,'hourly','Synthetic browser dispatch request')");
+        $q->execute([$workerId,(int)$input['customer'],(int)$input['category'],date('Y-m-d 08:00:00',strtotime('+'.(int)$input['day'].' days')),'Synthetic Bacolod address',date('Y-m-d H:i:s',time()+(int)$input['seconds'])]);
+        echo json_encode(['id'=>(int)$pdo->lastInsertId()]);
+    }else{
+        if($input['action']==='deadline')$pdo->prepare('UPDATE bookings SET pending_expires_at=? WHERE id=? AND worker_id=?')->execute([date('Y-m-d H:i:s',time()+(int)$input['seconds']),(int)$input['id'],$workerId]);
+        $q=$pdo->prepare('SELECT id,status,pending_expires_at FROM bookings WHERE id=? AND worker_id=?');$q->execute([(int)$input['id'],$workerId]);echo json_encode($q->fetch());
     }
-    $out = implode("\n", $outputLines);
-    $json = json_decode($out, true);
-    if (!$json) {
-        throw new RuntimeException("Subprocess failed or output was not JSON (exit {$ret}): " . $out);
-    }
-    return $json;
+    exit;
 }
-
-try {
-    // 1. Create category if none exists
-    $catRow = $pdo->query("SELECT id FROM categories WHERE is_active = 1 LIMIT 1")->fetch();
-    if ($catRow) {
-        $categoryId = (int)$catRow['id'];
-    } else {
-        $pdo->prepare("INSERT INTO categories (name, icon, is_active) VALUES ('Plumbing', 'wrench', 1)")->execute();
-        $categoryId = (int)$pdo->lastInsertId();
-    }
-
-    // 2. Create synthetic verified customer
-    $userInsert = $pdo->prepare("
-        INSERT INTO users (name, email, password, role, is_active, is_verified, email_verified_at)
-        VALUES (?, ?, ?, ?, 1, 1, NOW())
-    ");
-    $customerEmail = 'dispatch-cust-' . $suffix . '@example.test';
-    $userInsert->execute(['Dispatch Test Customer', $customerEmail, password_hash('Pass123!', PASSWORD_DEFAULT), 'customer']);
-    $customerId = (int)$pdo->lastInsertId();
-
-    // 3. Create synthetic verified worker
-    $workerEmail = 'dispatch-worker-' . $suffix . '@example.test';
-    $userInsert->execute(['Dispatch Test Worker', $workerEmail, password_hash('Pass123!', PASSWORD_DEFAULT), 'worker']);
-    $workerId = (int)$pdo->lastInsertId();
-
-    // 4. Create worker profile
-    $pdo->prepare("
-        INSERT INTO worker_profiles (user_id, hourly_rate, is_available, service_lat, service_lng)
-        VALUES (?, 450.00, 1, 10.67650000, 122.95090000)
-    ")->execute([$workerId]);
-    $workerProfileId = (int)$pdo->lastInsertId();
-
-    // Link worker to category
-    $pdo->prepare("INSERT IGNORE INTO worker_services (worker_id, category_id) VALUES (?, ?)")->execute([$workerProfileId, $categoryId]);
-
-    // Add working schedule for all days of week (0=Sunday to 6=Saturday)
-    for ($d = 0; $d <= 6; $d++) {
-        $pdo->prepare("INSERT INTO worker_schedule (worker_id, weekday, is_working, start_time, end_time) VALUES (?, ?, 1, '08:00:00', '19:00:00')")
-            ->execute([$workerProfileId, $d]);
-    }
-
-    echo "Created synthetic entities: Worker #{$workerId}, Customer #{$customerId}, Category #{$categoryId}\n";
-
-    $csrfToken = bin2hex(random_bytes(32));
-    $workerSession = [
-        'user_id'    => $workerId,
-        'user_role'  => ROLE_WORKER,
-        'csrf_token' => $csrfToken
-    ];
-
-    // Test 1: Worker dispatch with no pending booking
-    echo "\n--- Test 1: Worker dispatch polling with 0 pending bookings ---\n";
-    $data1 = runEndpoint('/api/worker_dispatch.php', $workerSession, [], 'GET');
-    assert($data1['success'] === true, 'Success should be true');
-    assert($data1['has_pending'] === false, 'has_pending should be false');
-    echo "PASS: Returned has_pending = false as expected.\n";
-
-    // Test 2: Insert fresh pending booking (15 seconds old)
-    echo "\n--- Test 2: Worker dispatch polling with fresh pending booking ---\n";
-    $stmt = $pdo->prepare("
-        INSERT INTO bookings (customer_id, worker_id, category_id, scheduled_at, address, lat, lng, total_price, status, notes, created_at)
-        VALUES (?, ?, ?, DATE_ADD(NOW(), INTERVAL 2 HOUR), 'Magsaysay Ave, Barangay Singcang, Bacolod City', 10.66500000, 122.94500000, 450.00, 'pending', 'Water pipe leak in kitchen', DATE_SUB(NOW(), INTERVAL 15 SECOND))
-    ");
-    $stmt->execute([$customerId, $workerId, $categoryId]);
-    $booking1Id = (int)$pdo->lastInsertId();
-
-    $data2 = runEndpoint('/api/worker_dispatch.php', $workerSession, [], 'GET');
-    assert($data2['success'] === true, 'Success should be true');
-    assert($data2['has_pending'] === true, 'has_pending should be true');
-    assert($data2['booking']['id'] === $booking1Id, 'Booking ID should match');
-    assert($data2['booking']['remaining_seconds'] >= 270 && $data2['booking']['remaining_seconds'] <= 295, 'Remaining seconds should be around 285s');
-    assert($data2['booking']['estimated_fee'] == 450.0, 'Fee should match 450.00');
-    assert(str_contains($data2['booking']['address'], 'Singcang'), 'Address should match');
-    echo "PASS: Returned pending booking #{$booking1Id} with remaining_seconds = {$data2['booking']['remaining_seconds']}s.\n";
-
-    // Test 3: Insert expired pending booking (6 minutes old)
-    echo "\n--- Test 3: Worker dispatch polling with expired pending booking (360s old) ---\n";
-    $pdo->prepare("UPDATE bookings SET created_at = DATE_SUB(NOW(), INTERVAL 360 SECOND) WHERE id = ?")->execute([$booking1Id]);
-
-    $data3 = runEndpoint('/api/worker_dispatch.php', $workerSession, [], 'GET');
-    assert($data3['has_pending'] === false, 'Expired booking should return has_pending = false');
-    echo "PASS: 5-minute window expired booking was correctly ignored by dispatch.\n";
-
-    // Test 4: Job Action - Reject
-    echo "\n--- Test 4: Job Action Reject ---\n";
-    $pdo->prepare("UPDATE bookings SET created_at = NOW(), status = 'pending' WHERE id = ?")->execute([$booking1Id]);
-
-    $rejectPost = [
-        'action'     => 'reject',
-        'booking_id' => $booking1Id,
-        'csrf_token' => $csrfToken,
-        'reason'     => 'Currently finishing another job'
-    ];
-
-    $data4 = runEndpoint('/api/job_action.php', $workerSession, $rejectPost, 'POST');
-    assert($data4['success'] === true, 'Reject success should be true');
-    assert($data4['action'] === 'reject', 'Action should be reject');
-    assert($data4['status'] === 'rejected', 'Status returned should be rejected');
-
-    $checkStatus = $pdo->prepare("SELECT status FROM bookings WHERE id = ?");
-    $checkStatus->execute([$booking1Id]);
-    $dbStatus = $checkStatus->fetchColumn();
-    assert($dbStatus === 'declined', "DB status should be declined (was: {$dbStatus})");
-    echo "PASS: Job #{$booking1Id} successfully declined in DB and rejected status returned to API.\n";
-
-    // Test 5: Job Action - Accept
-    echo "\n--- Test 5: Job Action Accept ---\n";
-    $stmt = $pdo->prepare("
-        INSERT INTO bookings (customer_id, worker_id, category_id, scheduled_at, address, lat, lng, total_price, status, notes, created_at)
-        VALUES (?, ?, ?, DATE_ADD(CURDATE(), INTERVAL 1 DAY) + INTERVAL 8 HOUR, 'Lacson Street, Barangay Mandalagan, Bacolod City', 10.68500000, 122.96000000, 500.00, 'pending', 'Circuit breaker trip', NOW())
-    ");
-    $stmt->execute([$customerId, $workerId, $categoryId]);
-    $booking2Id = (int)$pdo->lastInsertId();
-
-    $acceptPost = [
-        'action'     => 'accept',
-        'booking_id' => $booking2Id,
-        'csrf_token' => $csrfToken
-    ];
-
-    $data5 = runEndpoint('/api/job_action.php', $workerSession, $acceptPost, 'POST');
-    if (empty($data5['success'])) {
-        echo "Accept error details: " . json_encode($data5) . "\n";
-    }
-    assert($data5['success'] === true, 'Accept success should be true');
-    assert($data5['action'] === 'accept', 'Action should be accept');
-    assert($data5['status'] === 'accepted', 'Status should be accepted');
-    assert(str_contains($data5['directions_url'], 'google.com/maps/dir'), 'Directions URL should be Google Maps intent');
-
-    $checkStatus->execute([$booking2Id]);
-    $dbStatus2 = $checkStatus->fetchColumn();
-    assert($dbStatus2 === 'accepted', "DB status should be accepted (was: {$dbStatus2})");
-    echo "PASS: Job #{$booking2Id} accepted! Directions URL: {$data5['directions_url']}\n";
-
-    echo "\n==> ALL BACKEND TESTS PASSED CLEANLY!\n";
-} finally {
-    // Cleanup synthetic records
-    if ($booking1Id > 0 || $booking2Id > 0) {
-        $pdo->prepare("DELETE FROM bookings WHERE id IN (?, ?)")->execute([$booking1Id, $booking2Id]);
-    }
-    if ($workerProfileId > 0) {
-        $pdo->prepare("DELETE FROM worker_schedule WHERE worker_id = ?")->execute([$workerProfileId]);
-        $pdo->prepare("DELETE FROM worker_services WHERE worker_id = ?")->execute([$workerProfileId]);
-        $pdo->prepare("DELETE FROM worker_profiles WHERE id = ?")->execute([$workerProfileId]);
-    }
-    if ($workerId > 0) {
-        $pdo->prepare("DELETE FROM users WHERE id = ?")->execute([$workerId]);
-    }
-    if ($customerId > 0) {
-        $pdo->prepare("DELETE FROM users WHERE id = ?")->execute([$customerId]);
-    }
-    echo "Cleaned up synthetic test fixtures.\n";
+if (($argv[1] ?? '') === 'endpoint') {
+    $input=json_decode(stream_get_contents(STDIN),true);
+    $_SESSION=$input['session']; $_POST=$input['post'] ?? [];
+    $_SERVER['REQUEST_METHOD']=$input['method'] ?? 'GET'; $_SERVER['REQUEST_URI']=$input['path'];
+    register_shutdown_function(static function():void {
+        $body=ob_get_clean(); echo json_encode(['status'=>http_response_code() ?: 200, 'data'=>json_decode($body,true), 'html'=>$body]);
+    });
+    require dirname(__DIR__).$input['path']; exit;
 }
+function dispatchEndpoint(string $path,array $session,array $post=[],string $method='GET'):array {
+    $process=proc_open([PHP_BINARY,__FILE__,'endpoint'],[0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes);
+    if (!is_resource($process)) throw new RuntimeException('Endpoint subprocess failed to start');
+    fwrite($pipes[0],json_encode(['path'=>$path,'session'=>$session,'post'=>$post,'method'=>$method]));fclose($pipes[0]);
+    $result=json_decode(stream_get_contents($pipes[1]),true);$errors=stream_get_contents($pipes[2]);
+    fclose($pipes[1]);fclose($pipes[2]);$exit=proc_close($process);
+    if($exit!==0 || $errors!=='' || !$result) throw new RuntimeException('Endpoint subprocess failed (response redacted)');
+    return $result;
+}
+$checks=0;
+function dispatchCheck(bool $ok,string $message):void {global $checks;if(!$ok)throw new RuntimeException('FAIL: '.$message);++$checks;echo 'PASS: '.$message.PHP_EOL;}
+function dispatchReject(callable $fn):bool {try{$fn();}catch(Exception $e){return true;}return false;}
+$suffix=bin2hex(random_bytes(6));$ids=[];
+foreach(['customer','worker','other','inactive','unverified'] as $label){
+    $role=$label==='customer'?'customer':'worker';
+    $pdo->prepare('INSERT INTO users (name,email,password,role,is_active,is_verified,email_verified_at) VALUES (?,?,?,?,?,?,NOW())')
+        ->execute(['Dispatch '.ucfirst($label),"dispatch31-$suffix-$label@example.test",password_hash('SyntheticPass123!',PASSWORD_DEFAULT),$role,$label==='inactive'?0:1,$label==='unverified'?0:1]);
+    $ids[$label]=(int)$pdo->lastInsertId();
+    if($role==='worker'){
+        $pdo->prepare('INSERT INTO worker_profiles (user_id,hourly_rate,minimum_billable_hours,is_available,accepts_advance_booking,service_lat,service_lng) VALUES (?,350,2,1,1,10.6765,122.9509)')->execute([$ids[$label]]);
+        $profile=(int)$pdo->lastInsertId();$ids[$label.'_profile']=$profile;
+        for($day=0;$day<7;$day++)$pdo->prepare("INSERT INTO worker_schedule (worker_id,weekday,is_working,start_time,end_time) VALUES (?,?,1,'08:00','20:00')")->execute([$profile,$day]);
+    }
+}
+$category=(int)$pdo->query('SELECT id FROM categories WHERE is_active=1 LIMIT 1')->fetchColumn();
+foreach(['worker','other','inactive','unverified']as $label)$pdo->prepare('INSERT INTO worker_services (worker_id,category_id) VALUES (?,?)')->execute([$ids[$label.'_profile'],$category]);
+$token=bin2hex(random_bytes(32));$session=['user_id'=>$ids['worker'],'user_role'=>'worker','csrf_token'=>$token];
+$insert=function(int $day,?int $seconds=3600,string $status='pending',int $age=600,?int $workerId=null)use($pdo,$ids,$category):int{
+    $q=$pdo->prepare("INSERT INTO bookings (customer_id,worker_id,category_id,scheduled_at,address,lat,lng,status,created_at,pending_expires_at,hourly_rate_snapshot,minimum_billable_hours_snapshot,estimated_duration_hours,estimated_labor_cost,pricing_method,notes) VALUES (?,?,?,?,?,10.6765,122.9509,?,?,?,350,2,2,700,'hourly','Synthetic dispatch request')");
+    $q->execute([$ids['customer'],$workerId??$ids['worker'],$category,date('Y-m-d 08:00:00',strtotime("+$day days")),'Synthetic Bacolod address',$status,date('Y-m-d H:i:s',time()-$age),$seconds===null?null:date('Y-m-d H:i:s',time()+$seconds)]);
+    return(int)$pdo->lastInsertId();
+};
+$poll=fn()=>dispatchEndpoint('/api/worker_dispatch.php',$session)['data'];
+$row=fn(int $id)=>$pdo->query('SELECT * FROM bookings WHERE id='.$id)->fetch();
+$act=fn(int $id,string $action,array $s=[])=>dispatchEndpoint('/api/job_action.php',$s?:$session,['booking_id'=>$id,'action'=>$action,'reason'=>'Synthetic worker decline','csrf_token'=>$token],'POST');
+$empty=$poll();dispatchCheck($empty['success'] && !$empty['has_pending'],'empty queue');
+$old=$insert(2,-30,'pending',172800);
+$first=$insert(3,1800,'pending',7200);
+$one=$poll();dispatchCheck($one['booking']['id']===$first,'old expired row cannot starve eligible request');
+$second=$insert(4,900);$third=$insert(5,900);
+$data=$poll();$queue=array_column($data['requests'],'id');
+$expected=[$second,$third,$first];
+// Persist the same exact deadline for a deterministic ID tiebreak.
+$pdo->prepare('UPDATE bookings SET pending_expires_at=(SELECT deadline FROM (SELECT pending_expires_at AS deadline FROM bookings WHERE id=?) t) WHERE id=?')->execute([$second,$third]);
+$data=$poll();dispatchCheck(array_column($data['requests'],'id')===$expected,'all eligible requests ordered by deadline and stable ID');
+$accepted=$insert(6,3600,'accepted');$declined=$insert(7,3600,'declined');$cancelled=$insert(8,3600,'cancelled');
+$other=$insert(9,100,'pending',10,$ids['other']);
+$data=$poll();dispatchCheck(array_column($data['requests'],'id')===$expected,'nonpending and other-worker bookings excluded');
+$legacy=$insert(10,null,'pending',600);
+$data=$poll();dispatchCheck(in_array($legacy,array_column($data['requests'],'id'),true),'legacy request older than five minutes remains eligible');
+$legacyExpired=$insert(11,null,'pending',172800);
+$data=$poll();dispatchCheck(!in_array($legacyExpired,array_column($data['requests'],'id'),true),'legacy expired deadline excluded');
+$deadline=AppointmentValidator::pendingRequestDeadline($row($second));
+$payload=$data['requests'][0];
+ dispatchCheck(str_ends_with($payload['expires_at'],'+08:00') && $data['timezone']==='Asia/Manila','unambiguous deadline and server timezone');
+ dispatchCheck(abs(strtotime($payload['expires_at'])-$deadline)===0 && abs($payload['remaining_seconds']-($deadline-time()))<=2,'countdown derived from stored deadline');
+$before=(int)$pdo->query('SELECT COUNT(*) FROM notifications')->fetchColumn();$poll();$poll();
+dispatchCheck((int)$pdo->query('SELECT COUNT(*) FROM notifications')->fetchColumn()===$before,'repeated polling has no notification or status side effects');
+$page=dispatchEndpoint('/worker/dashboard.php',$session);
+foreach([$first,$second,$third,$legacy]as$id)dispatchCheck(str_contains($page['html'],'data-request-id="'.$id.'"'),'dashboard includes eligible request '.$id);
+dispatchCheck(!str_contains($page['html'],'data-request-id="'.$old.'"'),'expired row not actionable on dashboard');
+foreach(['accept','decline']as$action)dispatchCheck($act($old,$action)['status']===409,'backend rejects expired '.$action);
+$service=new BookingService($pdo,$ids['worker'],ROLE_WORKER);
+dispatchCheck(dispatchReject(fn()=>$service->decline($row($old),'Synthetic reason')),'service rejects expired decline inside transaction');
+$stale=$row($first);$pdo->prepare("UPDATE bookings SET status='accepted' WHERE id=?")->execute([$first]);
+dispatchCheck(dispatchReject(fn()=>$service->decline($stale,'Must not write stale notes')) && $row($first)['notes']===$stale['notes'],'stale decline cannot modify accepted request');
+$decline=$act($third,'decline');dispatchCheck($decline['status']===200 && $decline['data']['status']==='declined','decline returns actual persisted status');
+$accept=$act($second,'accept');dispatchCheck($accept['status']===200 && $row($second)['status']==='accepted','eligible request accepted with existing scheduling validation');
+dispatchCheck(!$act($second,'decline')['data']['success'],'accepted request cannot be declined by stale client');
+$data=$poll();dispatchCheck(!in_array($second,array_column($data['requests'],'id'),true) && !in_array($third,array_column($data['requests'],'id'),true),'poll synchronizes accepted/declined removals');
+$page=dispatchEndpoint('/worker/dashboard.php',$session);
+dispatchCheck(!str_contains($page['html'],'data-request-id="'.$second.'"') && !str_contains($page['html'],'data-request-id="'.$third.'"'),'dashboard refresh reflects status changes');
+foreach([[],['user_id'=>$ids['inactive'],'user_role'=>'worker'],['user_id'=>$ids['customer'],'user_role'=>'customer']]as$bad){$r=dispatchEndpoint('/api/worker_dispatch.php',$bad);dispatchCheck(in_array($r['status'],[401,403],true),'unauthorized/inactive role denied');}
+$wrong=['user_id'=>$ids['other'],'user_role'=>'worker','csrf_token'=>$token];dispatchCheck($act($legacy,'decline',$wrong)['status']===403,'worker ownership enforced');
+$bad=$session;$bad['csrf_token']='';dispatchCheck($act($legacy,'decline',$bad)['status']===403,'invalid CSRF rejected');
+$unverified=['user_id'=>$ids['unverified'],'user_role'=>'worker','csrf_token'=>$token];$insert(12,100,'pending',10,$ids['unverified']);
+dispatchCheck(dispatchEndpoint('/api/worker_dispatch.php',$unverified)['data']['requests']===[],'unverified workers receive no actionable requests');
+$expire=$insert(13,3600);$pdo->prepare('UPDATE bookings SET pending_expires_at=DATE_SUB(NOW(),INTERVAL 1 SECOND) WHERE id=?')->execute([$expire]);
+$system=new BookingService($pdo,0,'system');$system->expireStaleBookings();
+dispatchCheck($row($expire)['status']==='cancelled','maintenance expires using same stored deadline');
+$history=(int)$pdo->query('SELECT COUNT(*) FROM booking_status_history WHERE booking_id='.$expire)->fetchColumn();$system->expireStaleBookings();
+dispatchCheck((int)$pdo->query('SELECT COUNT(*) FROM booking_status_history WHERE booking_id='.$expire)->fetchColumn()===$history,'maintenance expiry is idempotent');
+if(getenv('DISPATCH31_FIXTURE_FILE')){
+    if(session_status()===PHP_SESSION_ACTIVE)session_write_close();$sid=bin2hex(random_bytes(16));session_id($sid);session_start();$_SESSION=$session;session_write_close();
+    file_put_contents(getenv('DISPATCH31_FIXTURE_FILE'),json_encode(['worker'=>$ids['worker'],'customer'=>$ids['customer'],'profile'=>$ids['worker_profile'],'category'=>$category,'sid'=>$sid,'token'=>$token,'legacy'=>$legacy]));
+}
+echo "All $checks dispatch backend checks passed. Synthetic fixtures retained only in ".DB_NAME.".\n";

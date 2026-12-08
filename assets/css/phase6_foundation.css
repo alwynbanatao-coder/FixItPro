@@ -1,0 +1,593 @@
+/* ============================================================
+   FixItPro — Phase 6 Shared UI/UX Foundation
+   Solid orange/slate tokens, mobile-native touch, composite motion
+   ============================================================ */
+:root {
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html,
+body {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Tactile, composite-only button microinteractions */
+.btn,
+button,
+a.btn,
+.segmented-btn,
+.cat-pill {
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: transform 140ms var(--ease-out), background-color 140ms var(--ease-out), border-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+
+.btn:active,
+.segmented-btn:active,
+.cat-pill:active {
+  transform: scale(0.97);
+}
+
+.btn-sm {
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* Gate hover elevations to true pointer devices so mobile taps never stick */
+@media (hover: hover) and (pointer: fine) {
+  .dash-worker-card:hover {
+    border-color: var(--color-primary) !important;
+    background: var(--bg-card-hover) !important;
+  }
+
+  .cat-pill:hover {
+    border-color: var(--color-primary);
+    color: var(--color-primary);
+    background: var(--color-primary-subtle);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Compact Horizontal Category Strip (replaces tall multi-row icon grid) */
+.cat-strip-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+  flex-wrap: wrap;
+}
+
+.cat-strip {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  overflow-x: auto;
+  padding: 2px 0 4px;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  width: 100%;
+}
+
+.cat-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.cat-pill {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 40px;
+  padding: 0.4rem 0.85rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.cat-pill svg {
+  color: var(--color-primary);
+  flex-shrink: 0;
+}
+
+/* Customer Discovery Split Grid (Desktop side-by-side, Mobile toggled) */
+.dash-discovery-grid {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr;
+  align-items: stretch;
+}
+
+.dash-discovery-grid #dashWorkerList {
+  border-right: 1px solid var(--border);
+  max-height: 520px;
+  overflow-y: auto;
+}
+
+.dash-discovery-grid #dashMapContainer {
+  display: block !important;
+}
+
+.dash-discovery-grid #dashMap {
+  height: 100% !important;
+  min-height: 440px !important;
+  max-height: 520px !important;
+}
+
+.dash-view-toggle-mobile {
+  display: none;
+}
+
+.dash-worker-card.is-map-active {
+  border-color: var(--color-primary) !important;
+  box-shadow: 0 0 0 2px var(--color-primary-subtle) !important;
+}
+
+@media (max-width: 1023px) {
+  .dash-discovery-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .dash-discovery-grid #dashWorkerList {
+    border-right: none;
+    max-height: 420px;
+  }
+
+  .dash-discovery-grid #dashMapContainer[data-mobile-hidden="1"] {
+    display: none !important;
+  }
+
+  .dash-discovery-grid #dashWorkerList[data-mobile-hidden="1"] {
+    display: none !important;
+  }
+
+  .dash-discovery-grid #dashMap {
+    height: 320px !important;
+    min-height: 320px !important;
+  }
+
+  .dash-view-toggle-mobile {
+    display: inline-flex;
+  }
+}
+
+@media (max-width: 768px) {
+  .page-header {
+    gap: 0.65rem;
+    margin-bottom: 0.85rem;
+  }
+
+  .page-header h1 {
+    font-size: 1.35rem;
+  }
+
+  .btn,
+  .btn-sm,
+  .segmented-btn,
+  .cat-pill {
+    min-height: 44px;
+  }
+
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  .btn,
+  button,
+  a.btn,
+  .segmented-btn,
+  .cat-pill {
+    transition: none;
+  }
+
+  .btn:active,
+  .segmented-btn:active,
+  .cat-pill:active {
+    transform: none;
+  }
+}
+
+/* Duplicate-submit loading state */
+button[aria-busy="true"]:not(.notif-btn),
+input[type="submit"][aria-busy="true"] {
+  opacity: 0.72;
+  cursor: wait;
+}
+
+.notif-btn,
+.notif-btn[aria-busy="true"] {
+  cursor: pointer;
+}
+
+/* Progressive disclosure & compact mobile rhythm */
+.p6-disclosure {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  padding: 0.65rem 0.9rem;
+}
+
+.p6-disclosure>summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.92rem;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-height: 36px;
+}
+
+.p6-disclosure>summary::-webkit-details-marker {
+  display: none;
+}
+
+.p6-disclosure[open]>summary {
+  margin-bottom: 0.65rem;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.p6-table-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Compact public landing rhythm & 2-col mobile stats on mobile without hiding content */
+@media (max-width: 768px) {
+
+  .hero,
+  .section,
+  .cta-section {
+    padding-top: 2rem !important;
+    padding-bottom: 2rem !important;
+  }
+
+  .section-header {
+    margin-bottom: 1.25rem !important;
+  }
+
+  .stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 0.65rem !important;
+  }
+
+  .stat-card {
+    padding: 0.75rem !important;
+  }
+
+  .p6-disclosure>summary {
+    min-height: 44px;
+  }
+}
+
+
+/* ============================================================
+   Stages 4–8 Unified Craft Layer (Emil / Mobile-Native / Perf / Break-UI)
+   ============================================================ */
+::selection {
+  background: var(--color-primary-subtle);
+  color: var(--text-primary);
+}
+
+input,
+textarea,
+select,
+[contenteditable] {
+  caret-color: var(--color-primary);
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  overscroll-behavior-y: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+body {
+  overscroll-behavior-y: none;
+}
+
+/* Mobile-native input sizing prevents iOS/Android pinch-less auto-zoom */
+@media (pointer: coarse) {
+
+  input,
+  select,
+  textarea,
+  .form-control {
+    font-size: 16px;
+  }
+}
+
+/* Contain internal scroll regions so drawers/lists don't rubber-band parent page */
+.sidebar-nav,
+.discovery-categories,
+.discovery-results-list,
+.spec-modal-card,
+.spec-svc-pick-list,
+.spec-cred-list,
+.mobile-bottom-nav,
+#dashWorkerList {
+  overscroll-behavior: contain;
+}
+
+/* Safe-area inset hygiene for mobile bottom nav & modals */
+@media (max-width: 992px) {
+  .mobile-bottom-nav {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    height: calc(64px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* GPU-composited shell navigation progress bar (scaleX + opacity only) */
+.shell-nav-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 2px;
+  background: var(--color-primary);
+  transform: scaleX(0);
+  transform-origin: left center;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 9999;
+  transition: transform 220ms var(--ease-out), opacity 160ms var(--ease-out);
+}
+
+.shell-nav-progress.is-loading {
+  opacity: 1;
+  transform: scaleX(0.72);
+}
+
+.shell-nav-progress.is-done {
+  opacity: 0;
+  transform: scaleX(1);
+}
+
+/* Centered modal entrance polish (never from scale(0)) */
+.spec-modal-card,
+.dispatch-modal-card {
+  transform-origin: center center;
+  transition: transform 200ms var(--ease-out), opacity 180ms var(--ease-out);
+}
+
+/* Focus-visible parity across shared buttons, sidebar, cards & form controls */
+:is(.btn, button, a, summary, input, select, textarea):focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+/* Stage 2/3 semantic typography & field rhythm helpers */
+.guided-pane-title {
+  margin: 0 0 0.25rem;
+  font-size: var(--text-xl, 1.25rem);
+  font-weight: 700;
+}
+
+.guided-pane-subtitle {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm, 0.875rem);
+}
+
+.guided-field-label {
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: 600;
+}
+
+.guided-field-hint {
+  font-size: var(--text-sm, 0.875rem);
+  color: var(--text-secondary);
+}
+
+.guided-pin-heading {
+  margin: 0 0 0.35rem;
+  font-size: var(--text-base, 1rem);
+  font-weight: 700;
+}
+
+.guided-pin-confirm {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  font-size: var(--text-sm, 0.875rem);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.guided-recipient-consent {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  font-size: var(--text-sm, 0.875rem);
+}
+
+/* Break-UI: Worst-case resilience across names, emails, amounts, avatars & badges */
+.kpi-value,
+.payment-money,
+.stat-num,
+.worker-rating-text,
+.booking-price,
+.guided-worker-price-row strong {
+  font-variant-numeric: tabular-nums;
+}
+
+.kpi-info,
+.worker-info,
+.customer-active-info>div,
+.guided-worker-identity>div,
+.booking-header>div,
+.profile-main-column,
+.admin-worker-group {
+  min-width: 0;
+}
+
+.worker-info strong,
+.worker-info span,
+.guided-worker-name,
+.profile-summary-email,
+.customer-active-info h3,
+.alert {
+  overflow-wrap: anywhere;
+}
+
+.table-wrapper td,
+.table-wrapper th {
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.worker-avatar,
+.customer-avatar-box,
+.customer-active-icon-box,
+.kpi-icon,
+.guided-worker-rank-badge,
+.badge {
+  flex-shrink: 0;
+}
+
+.badge {
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  .shell-nav-progress,
+  .spec-modal-card,
+  .dispatch-modal-card,
+  .btn,
+  .segmented-btn,
+  .cat-pill {
+    transition: opacity 120ms ease !important;
+    transform: none !important;
+  }
+}
+
+
+/* ============================================================
+   Whole-System Mobile Responsiveness & Safe Bottom Clearance
+   ============================================================ */
+@media (max-width: 768px) {
+  body.has-mobile-nav .dashboard-main {
+    padding-bottom: calc(92px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .worker-job-item {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.75rem;
+  }
+
+  .worker-job-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    width: 100%;
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .worker-job-actions .btn {
+    min-height: 44px;
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+}
+
+@media (max-width: 640px) {
+  .form-grid-2 {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .page-header {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .page-header-actions {
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-start;
+  }
+
+  .page-header-actions .btn {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+}
+
+
+/* ============================================================
+   Whole-System Mobile Responsiveness & Safe Bottom Clearance
+   ============================================================ */
+@media (max-width: 768px) {
+  body.has-mobile-nav .dashboard-main {
+    padding-bottom: calc(92px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .worker-job-item {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.75rem;
+  }
+
+  .worker-job-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    width: 100%;
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .worker-job-actions .btn {
+    min-height: 44px;
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+}
+
+@media (max-width: 640px) {
+  .form-grid-2 {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .page-header {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .page-header-actions {
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-start;
+  }
+
+  .page-header-actions .btn {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+}

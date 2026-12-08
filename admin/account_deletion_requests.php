@@ -80,13 +80,15 @@ $requests = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
 $pageTitle = 'Account Deletion Requests';
 include __DIR__ . '/../includes/header.php';
+require_once __DIR__ . '/../includes/admin_section_nav.php';
 ?>
 
 <div class="page-header">
   <div><h1>Account Deletion Requests</h1><p>Review and record an outcome for customer and worker requests.</p></div>
 </div>
+<?php adminSectionNav('accounts'); ?>
 <?php $success = getFlash('success'); if ($success): ?><div class="alert alert-success"><?= e($success) ?></div><?php endif; ?>
-<?php $error = getFlash('error'); if ($error): ?><div class="alert alert-danger"><?= e($error) ?></div><?php endif; ?>
+<?php $error = getFlash('error'); if ($error): ?><div class="alert alert-danger" role="alert" aria-live="polite"><?= e($error) ?></div><?php endif; ?>
 
 <div class="card mb-3">
   <p><strong>Important:</strong> resolving a request does not delete the account. Follow the documented anonymize-not-delete procedure and retain booking, complaint, billing, and audit history where required.</p>
@@ -130,10 +132,11 @@ include __DIR__ . '/../includes/header.php';
               <form method="POST" style="min-width:240px">
                 <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
                 <input type="hidden" name="request_id" value="<?= (int)$request['id'] ?>">
-                <textarea class="form-control" name="resolution_note" required maxlength="5000" rows="3" placeholder="Record the review outcome and any anonymization action taken."></textarea>
+                <label for="request-resolution-note-<?= (int)$request['id'] ?>">Resolution notes</label>
+                <textarea id="request-resolution-note-<?= (int)$request['id'] ?>" class="form-control" name="resolution_note" required maxlength="5000" rows="3" placeholder="Record the review outcome and any anonymization action taken."></textarea>
                 <div style="display:flex;gap:.5rem;margin-top:.5rem">
-                  <button class="btn btn-primary btn-sm" name="status" value="handled" data-confirm="Mark this request handled? This does not delete the account.">Mark handled</button>
-                  <button class="btn btn-ghost btn-sm" name="status" value="declined" data-confirm="Decline this account deletion request?">Decline</button>
+                  <button type="submit" class="btn btn-primary btn-sm" name="status" value="handled" data-confirm="Mark this request handled? This does not delete the account.">Mark handled</button>
+                  <button type="submit" class="btn btn-ghost btn-sm" name="status" value="declined" data-confirm="Decline this account deletion request?">Decline</button>
                 </div>
               </form>
             <?php else: ?>

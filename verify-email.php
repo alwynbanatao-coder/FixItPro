@@ -1,57 +1,45 @@
 <?php
 require_once __DIR__ . '/includes/auth.php';
-
 $pdo = getDB();
-$token = $_GET['token'] ?? '';
-$error = '';
-
-$verification = null;
-if ($token !== '') {
-    $tokenHash = hash('sha256', $token);
-    $stmt = $pdo->prepare('SELECT ev.*, u.id AS user_id, u.email, u.name FROM email_verifications ev JOIN users u ON u.id = ev.user_id WHERE ev.token_hash = ? AND ev.used = 0 AND ev.expires_at > NOW() LIMIT 1');
-    $stmt->execute([$tokenHash]);
-    $verification = $stmt->fetch();
-}
-
-if ($verification) {
-    $pdo->prepare('UPDATE users SET email_verified_at = NOW() WHERE id = ?')->execute([$verification['user_id']]);
-    $pdo->prepare('UPDATE email_verifications SET used = 1 WHERE user_id = ? AND used = 0')->execute([$verification['user_id']]);
+try {
+    consumeAccountToken($pdo, $_GET['token'] ?? null, 'verify');
     flash('success', 'Your email has been verified successfully.');
-    if (isLoggedIn()) {
-        redirectToDashboard();
-    }
+    if (isLoggedIn()) redirectToDashboard();
     redirect('/login.php');
+} catch (Throwable $exception) {
+    if (!$exception instanceof DomainException) error_log('Email verification transaction could not be completed.');
 }
-
 $pageTitle = 'Verify Email';
 include __DIR__ . '/includes/header.php';
 ?>
 
-<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:5rem 1.5rem 2rem;position:relative;overflow:hidden">
-  <div class="hero-bg" style="position:fixed">
-    <div class="hero-orb hero-orb-1" style="opacity:.08"></div>
-    <div class="hero-orb hero-orb-2" style="opacity:.08"></div>
-  </div>
-
-  <div style="width:100%;max-width:440px;position:relative;z-index:1">
-    <div class="text-center mb-3">
-      <a href="<?= BASE_URL ?>/" class="nav-logo" style="display:inline-flex;justify-content:center;margin-bottom:1.5rem">
-        <img src="<?= BASE_URL ?>/assets/uploads/FixitProLogo-removebg-preview.png" alt="FixItPro" style="height: 80px; width: auto; object-fit: contain;">
-      </a>
-      <h1 style="font-size:1.75rem">Email verification</h1>
-      <p style="margin-top:.375rem">This verification link is no longer valid.</p>
-    </div>
+<main class="auth-secondary" id="main-content" tabindex="-1">
+  <aside class="auth-secondary-brand" aria-label="Email verification">
+    <a href="<?= BASE_URL ?>/"><img src="<?= BASE_URL ?>/assets/uploads/FixitProLogo-removebg-preview.png" alt="FixItPro" class="brand-logo"></a>
+    <h2>Secure your account.</h2>
+    <p>Email verification helps protect your FixItPro account and bookings.</p>
+  </aside>
+  <div class="auth-secondary-body">
+    <div class="auth-intro"><h1>Email verification</h1><p>This verification link is no longer valid.</p></div>
 
     <div class="card">
-      <div class="alert alert-danger">This verification link is invalid or has expired.</div>
-      <p class="text-center" style="margin-top:1rem; margin-bottom:1rem;">
-        <a href="<?= BASE_URL ?>/resend-verification.php" class="btn btn-primary btn-full">Request a new verification email</a>
-      </p>
+      <div class="alert alert-danger" role="alert">This verification link is invalid or has expired.</div>
+      <?php if (isLoggedIn()): ?>
+      <form method="POST" action="<?= BASE_URL ?>/resend-verification.php" style="margin:1rem 0;">
+        <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+        <button type="submit" class="btn btn-primary btn-full btn-lg">Send a new verification email</button>
+      </form>
       <p class="text-center" style="font-size:.875rem;margin:0">
-        <a href="<?= BASE_URL ?>/login.php" style="font-weight:600">Back to log in</a>
+        <a href="<?= BASE_URL ?>/" style="font-weight:600">Return to dashboard</a>
       </p>
+      <?php else: ?>
+      <p style="font-size:.875rem;color:var(--text-secondary);margin:1rem 0;">Sign in to your account and click <strong>Resend verification email</strong> on your dashboard banner to receive a fresh link.</p>
+      <p class="text-center" style="margin:0;">
+        <a href="<?= BASE_URL ?>/login.php" class="btn btn-primary btn-full btn-lg">Sign in to resend verification</a>
+      </p>
+      <?php endif; ?>
     </div>
   </div>
-</div>
+</main>
 
 <?php include __DIR__ . '/includes/footer.php'; ?>

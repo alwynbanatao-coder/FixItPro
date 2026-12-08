@@ -29,6 +29,10 @@ function sendAppEmail(string $to, string $subject, string $bodyHtml, bool $allow
         && preg_match('/_test$/D', DB_NAME) === 1;
 
     if ($isTestDatabase) {
+        // Explicit isolated-test transport; never enabled for a non-_test database.
+        if (is_callable($GLOBALS['FIXITPRO_TEST_MAIL_TRANSPORT'] ?? null)) {
+            return (bool)($GLOBALS['FIXITPRO_TEST_MAIL_TRANSPORT'])($to, $subject, $bodyHtml);
+        }
         if (!$allowFallbackLogging) {
             return false;
         }

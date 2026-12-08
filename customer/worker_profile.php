@@ -1,19 +1,24 @@
 <?php
 require_once __DIR__ . '/../includes/auth.php';
+require_once __DIR__ . '/../includes/worker_profile_workflows.php';
 // Publicly accessible for visitors to explore worker qualifications
 $user = getCurrentUser();
 $pdo  = getDB();
+$schemaReady = workerEligibilitySchemaReady($pdo);
 
 $workerId = (int)($_GET['id'] ?? 0);
 
 // Fetch worker profile (without private home address)
+require_once __DIR__ . '/../includes/classes/SpecificQuoteReviewService.php';
+$pubRev = SpecificQuoteReviewService::publishedWorkerReviewSql($pdo);
+$pubRevR = SpecificQuoteReviewService::publishedWorkerReviewSql($pdo, 'r');
 $stmt = $pdo->prepare("
         SELECT u.name, u.avatar, u.is_verified, wp.*,
           (SELECT COUNT(*) FROM bookings b WHERE b.worker_id=u.id AND b.status='completed') AS total_jobs,
-          COALESCE((SELECT ROUND(AVG(r.rating), 2) FROM reviews r WHERE r.worker_id=u.id AND r.is_hidden=0), wp.avg_rating, 0.00) AS avg_rating
+          COALESCE((SELECT ROUND(AVG(r.rating), 2) FROM reviews r WHERE r.worker_id=u.id AND {$pubRevR}), wp.avg_rating, 0.00) AS avg_rating
     FROM users u
     JOIN worker_profiles wp ON u.id = wp.user_id
-    WHERE u.id = ? AND u.role = 'worker'
+    WHERE u.id = ? AND u.role = 'worker' AND u.is_active=1 AND u.is_verified=1 AND u.email_verified_at IS NOT NULL
 ");
 $stmt->execute([$workerId]);
 $worker = $stmt->fetch();
@@ -27,12 +32,13 @@ $busyStmt = $pdo->prepare("SELECT 1 FROM bookings WHERE worker_id=? AND status I
 $busyStmt->execute([$worker['user_id']]);
 $isBusy = (bool)$busyStmt->fetchColumn();
 $isOnline = (bool)$worker['is_available'];
-$acceptsAdvance = (bool)($worker['accepts_advance_booking'] ?? 0);
+$acceptsAdvance = (bool)($worker['accepts_advance_booking'] ?? 1);
 $savedCoordinatesValid = $worker['service_lat'] !== null && $worker['service_lng'] !== null
   && isWithinBacolodBoundary((float)$worker['service_lat'], (float)$worker['service_lng']);
 $locationLabel = $savedCoordinatesValid ? 'Saved service-area location' : 'Service location not set';
-$availabilityLabel = $isBusy ? 'Busy — Book for Another Date' : ($isOnline ? 'Online — Available' : ($acceptsAdvance ? 'Offline — Advance Booking' : 'Unavailable — Not Accepting Bookings'));
+$availabilityLabel = $isOnline ? 'Online' : ($acceptsAdvance ? 'Offline / Advance Booking' : 'Unavailable — Not Accepting Bookings');
 $canRequestBooking = $isOnline || $acceptsAdvance;
+$minimumHours = (float)($worker['minimum_billable_hours'] ?? 1);
 
 // Fetch approved worker certifications
 $certListStmt = $pdo->prepare("
@@ -44,23 +50,86 @@ $certListStmt = $pdo->prepare("
 $certListStmt->execute([$worker['id']]);
 $approvedCerts = $certListStmt->fetchAll();
 
-// Fetch categories this worker offers
-$svcStmt = $pdo->prepare("
-    SELECT c.id, c.name, c.icon
-    FROM worker_services ws
-    JOIN categories c ON ws.category_id = c.id
-    WHERE ws.worker_id = ?
-");
-$svcStmt->execute([$worker['id']]);
-$services = $svcStmt->fetchAll();
-$selectedServiceId = (int)($_GET['category'] ?? 0);
-$offeredServiceIds = array_map(static fn($service) => (int)$service['id'], $services);
-if (!in_array($selectedServiceId, $offeredServiceIds, true)) {
-  // If worker offers only one service, automatically select it to avoid asking again
-  $selectedServiceId = count($services) === 1 ? (int)$services[0]['id'] : 0;
+$specificCutover = BookingPricing::specificQuoteEnabled($pdo);
+$requestedSpecificIds = [];
+if (isset($_GET['services']) && is_string($_GET['services']) && preg_match('/^[1-9][0-9]*(,[1-9][0-9]*)*$/D', $_GET['services'])) {
+    $requestedSpecificIds = array_values(array_unique(array_map('intval', explode(',', $_GET['services']))));
 }
-$bookingUrl = BASE_URL . '/customer/book.php?worker_id=' . (int)$worker['user_id']
-  . ($selectedServiceId ? '&category=' . $selectedServiceId : '');
+
+if ($specificCutover) {
+    require_once __DIR__ . '/../includes/classes/WorkerSpecificServiceManagement.php';
+    $specificManager = new WorkerSpecificServiceManagement($pdo);
+    $svcStmt = $pdo->prepare("
+        SELECT sc.id, sc.name, sc.description, sc.scope_limitations, sc.qualification_class,
+               c.id AS category_id, c.name AS category_name, c.icon,
+               ws.starting_price, ws.starting_price_unit, ws.evidence_summary
+        FROM worker_specific_services ws
+        JOIN service_catalog sc ON sc.id = ws.service_id AND sc.is_active = 1 AND sc.available_for_new_bookings = 1 AND ws.starting_price IS NOT NULL AND ws.starting_price > 0 AND ws.starting_price_unit = sc.reference_price_unit
+        JOIN categories c ON c.id = sc.category_id AND c.is_active = 1
+        WHERE ws.worker_id = ? AND ws.approval_status = 'approved' AND ws.is_active = 1
+        ORDER BY c.id ASC, sc.id ASC
+    ");
+    $svcStmt->execute([$worker['id']]);
+    $rawSpecific = $svcStmt->fetchAll(PDO::FETCH_ASSOC);
+    $services = array_values(array_filter(
+        $rawSpecific,
+        static fn(array $row): bool => $specificManager->eligibility((int)$worker['id'], (int)$row['id'], true)['eligible']
+    ));
+    $canRequestBooking = $canRequestBooking && count($services) > 0;
+    $offeredServiceIds = array_map(static fn($service) => (int)$service['id'], $services);
+    $matchedRequested = array_values(array_intersect($requestedSpecificIds, $offeredServiceIds));
+    $selectedServiceId = count($matchedRequested) === 1 ? (int)$matchedRequested[0] : (count($services) === 1 ? (int)$services[0]['id'] : 0);
+    $worker['hourly_rate'] = 0.0;
+    $bookingQuery = ['worker_id' => (int)$worker['user_id']];
+    if ($matchedRequested) {
+        $bookingQuery['services'] = implode(',', $matchedRequested);
+    } elseif ($selectedServiceId) {
+        $bookingQuery['services'] = (string)$selectedServiceId;
+    }
+    $bookingUrl = BASE_URL . '/customer/discover.php?' . http_build_query($bookingQuery);
+} else {
+    // Fetch categories this worker offers (only eligible categories if schema is ready)
+    if ($schemaReady) {
+        $svcStmt = $pdo->prepare("
+            SELECT c.id, c.name, c.icon, c.eligibility_tier, c.permitted_scope, c.excluded_scope,
+                   ws.declared_skills, ws.declared_tools, ws.hourly_rate
+            FROM worker_services ws
+            JOIN categories c ON ws.category_id = c.id
+            WHERE ws.worker_id = ? AND c.is_active = 1 AND ws.status = 'eligible'
+            ORDER BY c.name
+        ");
+    } else {
+        $svcStmt = $pdo->prepare("
+            SELECT c.id, c.name, c.icon, ws.hourly_rate
+            FROM worker_services ws
+            JOIN categories c ON ws.category_id = c.id
+            WHERE ws.worker_id = ? AND c.is_active = 1
+            ORDER BY c.name
+        ");
+    }
+    $svcStmt->execute([$worker['id']]);
+    $services = $svcStmt->fetchAll();
+    if ($schemaReady) {
+      require_once __DIR__ . '/../includes/classes/WorkerCategoryEligibilityService.php';
+      $eligibility = new WorkerCategoryEligibilityService($pdo);
+      $services = array_values(array_filter($services, static fn($service) => $eligibility->evaluateCategoryEligibility((int)$worker['id'], (int)$service['id'])['eligible']));
+    }
+    $canRequestBooking = $canRequestBooking && count($services) > 0;
+    $selectedServiceId = (int)($_GET['category'] ?? 0);
+    $offeredServiceIds = array_map(static fn($service) => (int)$service['id'], $services);
+    if (!in_array($selectedServiceId, $offeredServiceIds, true)) {
+      // If worker offers only one service, automatically select it to avoid asking again
+      $selectedServiceId = count($services) === 1 ? (int)$services[0]['id'] : 0;
+    }
+    $worker['hourly_rate'] = $selectedServiceId
+      ? (float)array_values(array_filter($services, static fn($service) => (int)$service['id'] === $selectedServiceId))[0]['hourly_rate']
+      : ($services ? min(array_map(static fn($service) => (float)$service['hourly_rate'], $services)) : 0.0);
+    $bookingQuery = ['worker_id' => (int)$worker['user_id']];
+    if ($selectedServiceId) {
+        $bookingQuery['category'] = $selectedServiceId;
+    }
+    $bookingUrl = BASE_URL . '/customer/book.php?' . http_build_query($bookingQuery);
+}
 
 // Fetch portfolio images
 $portStmt = $pdo->prepare("SELECT * FROM portfolio_images WHERE worker_id=? AND status='approved' ORDER BY created_at DESC");
@@ -72,14 +141,14 @@ $revStmt = $pdo->prepare("
     SELECT r.*, u.name AS customer_name 
     FROM reviews r 
     JOIN users u ON r.customer_id = u.id 
-    WHERE r.worker_id = ? AND r.is_hidden = 0 
+    WHERE r.worker_id = ? AND {$pubRevR}
     ORDER BY r.created_at DESC
 ");
 $revStmt->execute([$worker['user_id']]);
 $reviews = $revStmt->fetchAll();
 
 // Review Breakdown
-$reviewBreakdown = $pdo->prepare("SELECT AVG(punctuality_rating) AS punctuality, AVG(quality_rating) AS quality, AVG(communication_rating) AS communication FROM reviews WHERE worker_id=? AND is_hidden=0");
+$reviewBreakdown = $pdo->prepare("SELECT AVG(punctuality_rating) AS punctuality, AVG(quality_rating) AS quality, AVG(communication_rating) AS communication FROM reviews WHERE worker_id=? AND {$pubRev}");
 $reviewBreakdown->execute([$worker['user_id']]);
 $breakdown = $reviewBreakdown->fetch();
 
@@ -105,12 +174,12 @@ if (!empty($worker['avatar'])) {
     }
 }
 ?>
-<main class="worker-profile-page">
+<div class="worker-profile-page">
   <section class="worker-profile-hero card" aria-labelledby="workerProfileName">
     <div class="worker-profile-identity">
       <div class="worker-profile-avatar">
         <?php if ($avatarUrl): ?>
-          <img src="<?= e($avatarUrl) ?>" alt="<?= e($worker['name']) ?>">
+          <img src="<?= e($avatarUrl) ?>" alt="<?= e($worker['name']) ?>" width="96" height="96" decoding="async">
         <?php else: ?>
           <?= e(mb_substr($worker['name'], 0, 1)) ?>
         <?php endif; ?>
@@ -120,9 +189,10 @@ if (!empty($worker['avatar'])) {
           <?php if ($worker['is_verified']): ?>
             <span class="worker-profile-verified"><?= svgIcon('checkmark', 13) ?> Verified worker</span>
           <?php endif; ?>
-          <span class="worker-profile-availability <?= $isBusy ? 'busy' : ($isOnline ? 'online' : ($acceptsAdvance ? 'advance' : 'unavailable')) ?>">
+          <span class="worker-profile-availability <?= $isOnline ? 'online' : ($acceptsAdvance ? 'advance' : 'unavailable') ?>">
             <span class="worker-profile-status-dot"></span><?= e($availabilityLabel) ?>
           </span>
+          <?php if ($canRequestBooking): ?><small>Appointment times are checked when you choose a schedule.</small><?php endif; ?>
         </div>
         <h1 id="workerProfileName"><?= e($worker['name']) ?></h1>
         <div class="worker-profile-meta">
@@ -149,17 +219,17 @@ if (!empty($worker['avatar'])) {
     <div class="worker-profile-actions">
       <?php if ($canRequestBooking): ?>
         <a href="<?= e($bookingUrl) ?>" class="btn <?= $isOnline || $isBusy ? 'btn-primary' : 'btn-warning' ?>">
-          <?= svgIcon('calendar', 17) ?> <?= $isBusy ? 'Book for Another Date' : ($isOnline ? 'Book Now' : 'Book in Advance') ?>
+          <?= svgIcon('calendar', 17) ?> <?= $isBusy ? 'Check a future date' : ($isOnline ? 'Choose an appointment' : 'Check advance availability') ?>
         </a>
       <?php else: ?>
-        <button class="btn btn-secondary" disabled title="Worker is currently not accepting bookings"><?= svgIcon('x-mark', 16) ?> Unavailable</button>
+        <a href="<?= e(($user['role'] ?? '') === ROLE_CUSTOMER ? BASE_URL . '/customer/' . (BookingPricing::specificQuoteEnabled($pdo) ? 'discover.php' : 'book.php') : BASE_URL . '/#services') ?>" class="btn btn-primary">Browse other workers</a>
       <?php endif; ?>
       <a href="<?= isLoggedIn() ? BASE_URL . '/customer/dashboard.php' : BASE_URL . '/' ?>" class="btn btn-ghost">← Back</a>
     </div>
     <div class="worker-profile-stats" aria-label="Worker statistics">
       <div><strong><?= (int)($worker['total_jobs'] ?? 0) ?></strong><span>Jobs completed</span></div>
-      <div><strong><?= (int)($worker['experience_years'] ?? 0) ?></strong><span>Years experience</span></div>
-      <div><strong>₱<?= number_format((float)($worker['hourly_rate'] ?? 0), 0) ?></strong><span>Hourly rate</span></div>
+      <div><strong><?= (int)($worker['experience_years'] ?? 0) ?></strong><span>Years experience (Self-declared)</span></div>
+      <div><?php if ($specificCutover): ?><strong>Fixed Quote</strong><span>Specific-service pricing</span><span>Confirmed by quotation</span><?php elseif ($services): ?><strong>₱<?= number_format((float)$worker['hourly_rate'], 2) ?></strong><span><?= $selectedServiceId ? 'Selected service hourly rate' : 'Hourly rates from' ?></span><span>₱<?= number_format((float)$worker['hourly_rate'] * $minimumHours, 2) ?> minimum labor (<?= $minimumHours ?> h)</span><?php else: ?><strong>—</strong><span>No eligible service rates available</span><?php endif; ?></div>
       <div class="worker-profile-breakdown">
         <strong>Customer feedback</strong>
         <span>Punctuality <?= $breakdown['punctuality'] ? number_format((float)$breakdown['punctuality'], 1) . '/5' : '—' ?></span>
@@ -202,17 +272,80 @@ if (!empty($worker['avatar'])) {
     <?php endif; ?>
 
     <section class="card worker-profile-panel">
-        <h2 class="worker-profile-section-title"><?= svgIcon('wrench', 18) ?> Services offered</h2>
+        <h2 class="worker-profile-section-title"><?= svgIcon('wrench', 18) ?> <?= $specificCutover ? 'Qualified services &amp; starting prices' : 'Services offered' ?></h2>
         <?php if ($services): ?>
         <div style="display:flex;flex-wrap:wrap;gap:.5rem">
           <?php foreach ($services as $cat): ?>
-            <a href="<?= BASE_URL ?>/customer/book.php?worker_id=<?= (int)$worker['user_id'] ?>&category=<?= (int)$cat['id'] ?>" class="worker-profile-service-link <?= $selectedServiceId === (int)$cat['id'] ? 'selected' : '' ?>" title="Book <?= e($worker['name']) ?> for <?= e($cat['name']) ?>"><?= getCategoryIconSvg($cat['icon'] ?? $cat['name'], 16) ?> <?= e($cat['name']) ?><?= $selectedServiceId === (int)$cat['id'] ? ' · Selected' : '' ?></a>
+            <?php if ($specificCutover): ?>
+              <a href="<?= BASE_URL ?>/customer/discover.php?worker_id=<?= (int)$worker['user_id'] ?>&amp;services=<?= (int)$cat['id'] ?>" class="worker-profile-service-link <?= ($selectedServiceId === (int)$cat['id'] || in_array((int)$cat['id'], $requestedSpecificIds ?? [], true)) ? 'selected' : '' ?>" title="Discover &amp; request <?= e($cat['name']) ?> with <?= e($worker['name']) ?>"><?= getCategoryIconSvg($cat['icon'] ?? $cat['category_name'], 16) ?> <?= e($cat['name']) ?> · From ₱<?= number_format((float)$cat['starting_price'], 2) ?>/<?= e($cat['starting_price_unit']) ?></a>
+            <?php else: ?>
+              <a href="<?= BASE_URL ?>/customer/book.php?worker_id=<?= (int)$worker['user_id'] ?>&category=<?= (int)$cat['id'] ?>" class="worker-profile-service-link <?= $selectedServiceId === (int)$cat['id'] ? 'selected' : '' ?>" title="Book <?= e($worker['name']) ?> for <?= e($cat['name']) ?>"><?= getCategoryIconSvg($cat['icon'] ?? $cat['name'], 16) ?> <?= e($cat['name']) ?> · ₱<?= number_format((float)$cat['hourly_rate'], 2) ?>/hr<?= $selectedServiceId === (int)$cat['id'] ? ' · Selected' : '' ?></a>
+            <?php endif; ?>
           <?php endforeach; ?>
         </div>
         <?php else: ?>
-        <p style="font-size:.875rem;color:var(--text-muted);">No services listed.</p>
+        <p style="font-size:.875rem;color:var(--text-muted);"><?= $specificCutover ? 'No qualified specific services are currently active for this worker.' : 'No services listed.' ?></p>
         <?php endif; ?>
     </section>
+
+    <?php if ($specificCutover && !empty($services)): ?>
+    <section class="card worker-profile-panel worker-profile-skills-panel" style="grid-column: 1 / -1;">
+        <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border);padding-bottom:.75rem;margin-bottom:1rem;flex-wrap:wrap;gap:0.5rem;">
+          <h2 class="worker-profile-section-title" style="margin:0;padding:0;border:none;"><?= svgIcon('tools', 18) ?> Service Scope &amp; Experience</h2>
+          <span class="badge badge-success" style="font-size:0.75rem;padding:3px 8px;">Service-Level Qualified</span>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(280px, 1fr));gap:1rem;">
+          <?php foreach ($services as $svc): ?>
+          <div style="padding:0.85rem 1rem;background:var(--bg-secondary);border:1px solid var(--border);border-radius:var(--radius-md);">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-weight:700;color:var(--text-primary);margin-bottom:0.35rem;flex-wrap:wrap;">
+              <span style="display:inline-flex;align-items:center;gap:6px;"><?= getCategoryIconSvg($svc['icon'] ?? $svc['category_name'], 16) ?> <?= e($svc['name']) ?></span>
+              <span style="font-size:0.8rem;color:var(--color-primary);">From ₱<?= number_format((float)$svc['starting_price'], 2) ?> / <?= e($svc['starting_price_unit']) ?></span>
+            </div>
+            <div style="font-size:0.8rem;color:var(--text-muted);margin-bottom:0.35rem;"><?= e($svc['category_name']) ?></div>
+            <?php if (!empty($svc['scope_limitations'])): ?>
+            <div style="font-size:0.84rem;color:var(--text-secondary);line-height:1.4;margin-bottom:0.35rem;">
+              <strong style="color:var(--text-primary);">Scope:</strong> <?= e($svc['scope_limitations']) ?>
+            </div>
+            <?php endif; ?>
+            <?php if (!empty($svc['evidence_summary'])): ?>
+            <div style="font-size:0.84rem;color:var(--text-secondary);line-height:1.4;">
+              <strong style="color:var(--text-primary);">Relevant Experience:</strong> <?= e($svc['evidence_summary']) ?>
+            </div>
+            <?php endif; ?>
+          </div>
+          <?php endforeach; ?>
+        </div>
+    </section>
+    <?php elseif (!$specificCutover && $schemaReady && !empty($services)): ?>
+    <section class="card worker-profile-panel worker-profile-skills-panel" style="grid-column: 1 / -1;">
+        <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border);padding-bottom:.75rem;margin-bottom:1rem;flex-wrap:wrap;gap:0.5rem;">
+          <h2 class="worker-profile-section-title" style="margin:0;padding:0;border:none;"><?= svgIcon('tools', 18) ?> Declared Skills &amp; Equipment</h2>
+          <span class="badge" style="font-size:0.75rem;background:var(--bg-secondary);border:1px solid var(--border);color:var(--text-muted);padding:3px 8px;border-radius:var(--radius-sm);">Self-declared by worker</span>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(280px, 1fr));gap:1rem;">
+          <?php foreach ($services as $svc): ?>
+          <div style="padding:0.85rem 1rem;background:var(--bg-secondary);border:1px solid var(--border);border-radius:var(--radius-md);">
+            <div style="display:flex;align-items:center;gap:6px;font-weight:700;color:var(--text-primary);margin-bottom:0.5rem;">
+              <?= getCategoryIconSvg($svc['icon'] ?? $svc['name'], 16) ?> <?= e($svc['name']) ?>
+              <?php if (($svc['eligibility_tier'] ?? '') === 'credential_restricted'): ?>
+                <span class="badge" style="font-size:0.65rem;background:rgba(234,88,12,0.1);color:var(--color-primary);border:1px solid rgba(234,88,12,0.25);">Restricted Trade</span>
+              <?php endif; ?>
+            </div>
+            <?php if (!empty($svc['declared_skills'])): ?>
+            <div style="font-size:0.84rem;margin-bottom:0.4rem;color:var(--text-secondary);line-height:1.4;">
+              <strong style="color:var(--text-primary);">Skills:</strong> <?= e($svc['declared_skills']) ?>
+            </div>
+            <?php endif; ?>
+            <?php if (!empty($svc['declared_tools'])): ?>
+            <div style="font-size:0.84rem;color:var(--text-secondary);line-height:1.4;">
+              <strong style="color:var(--text-primary);">Tools &amp; Equipment:</strong> <?= e($svc['declared_tools']) ?>
+            </div>
+            <?php endif; ?>
+          </div>
+          <?php endforeach; ?>
+        </div>
+    </section>
+    <?php endif; ?>
 
     <section class="card worker-profile-panel worker-profile-portfolio">
         <h2 class="worker-profile-section-title"><?= svgIcon('image', 18) ?> Portfolio</h2>
@@ -227,7 +360,7 @@ if (!empty($worker['avatar'])) {
                 $imgUrl = BASE_URL . '/api/serve_document.php?type=portfolio&id=' . (int)$img['id'];
             ?>
             <button type="button" onclick="viewImage('<?= e($imgUrl) ?>', 'Portfolio Image')" style="display:block; aspect-ratio:1; border-radius:var(--radius-md); overflow:hidden; border:1px solid var(--border); padding:0; cursor:pointer; background:transparent;">
-                <img src="<?= e($imgUrl) ?>" alt="Portfolio Image" style="width:100%;height:100%;object-fit:cover;">
+                <img src="<?= e($imgUrl) ?>" alt="Portfolio Image" loading="lazy" decoding="async" style="width:100%;height:100%;object-fit:cover;">
             </button>
             <?php endforeach; ?>
         </div>
@@ -250,7 +383,7 @@ if (!empty($worker['avatar'])) {
           </div>
           <p style="font-size:.9rem;color:var(--text-secondary);margin:0;line-height:1.5;">"<?= e($review['comment'] ?: 'No comment provided.') ?>"</p>
           <?php if ($review['worker_reply']): ?>
-          <div style="margin-top:.75rem;padding:.75rem;border-left:3px solid var(--color-primary);background:rgba(99,102,241,.04);font-size:.85rem;color:var(--text-secondary);border-radius:0 var(--radius-sm) var(--radius-sm) 0;">
+          <div style="margin-top:.75rem;padding:.75rem 1rem;border:1px solid var(--border);background:var(--bg-card);font-size:.85rem;color:var(--text-secondary);border-radius:var(--radius-md);">
             <strong>Worker's response:</strong> <?= e($review['worker_reply']) ?>
           </div>
           <?php endif; ?>
@@ -262,7 +395,7 @@ if (!empty($worker['avatar'])) {
 
     </div>
   </div>
-</main>
+</div>
 
 <style>
 .worker-profile-breadcrumbs { margin-top: 4.75rem; }
@@ -284,7 +417,7 @@ if (!empty($worker['avatar'])) {
     display: flex; align-items: center; justify-content: center;
     border: 3px solid var(--bg-card); border-radius: 50%;
     outline: 2px solid rgba(234, 88, 12, .22);
-    background: linear-gradient(135deg, #FB923C, #EA580C 60%, #C2410C);
+    background: var(--color-primary);
     color: #fff; font-size: 2rem; font-weight: 800; text-transform: uppercase;
 }
 .worker-profile-avatar img { width: 100%; height: 100%; object-fit: cover; }
@@ -365,7 +498,7 @@ if (!empty($worker['avatar'])) {
     .worker-profile-actions { justify-content: flex-start; }
     .worker-profile-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .worker-profile-main { grid-template-columns: 1fr; }
-    .worker-profile-about, .worker-profile-portfolio, .worker-profile-reviews { grid-column: auto; }
+    .worker-profile-about, .worker-profile-portfolio, .worker-profile-reviews, .worker-profile-skills-panel { grid-column: auto; }
 }
 @media (max-width: 480px) {
     .worker-profile-identity { gap: .85rem; }

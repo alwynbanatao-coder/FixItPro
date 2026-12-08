@@ -15,8 +15,11 @@ $userRole = $_SESSION['user_role'] ?? '';
 $pdo = getDB();
 
 $type = $_GET['type'] ?? '';
-$id   = (int)($_GET['id'] ?? 0);
-$fileParam = $_GET['file'] ?? '';
+$id   = filter_var($_GET['id'] ?? null, FILTER_VALIDATE_INT, ['options'=>['min_range'=>1,'max_range'=>2147483647]]);
+if (!is_string($type) || $id === false) {
+    http_response_code(400);
+    die('Invalid document request parameters.');
+}
 
 $filePath = null;
 $mimeType = null;
@@ -24,7 +27,7 @@ $downloadName = null;
 
 if ($type === 'verification' && $id > 0) {
     $stmt = $pdo->prepare('
-        SELECT v.file_path, v.document_type, wp.user_id AS worker_user_id
+        SELECT v.file_path, v.document_type, v.evidence_kind, wp.user_id AS worker_user_id
         FROM worker_verifications v
         JOIN worker_profiles wp ON wp.id = v.worker_id
         WHERE v.id = ?
@@ -43,7 +46,8 @@ if ($type === 'verification' && $id > 0) {
     }
 
     $filePath = $doc['file_path'];
-    $downloadName = preg_replace('/[^a-zA-Z0-9_\-]/', '_', $doc['document_type']);
+    $evidenceSuffix = !empty($doc['evidence_kind']) ? '_' . preg_replace('/[^a-zA-Z0-9_\-]/', '_', (string)$doc['evidence_kind']) : '';
+    $downloadName = preg_replace('/[^a-zA-Z0-9_\-]/', '_', $doc['document_type']) . $evidenceSuffix;
 } elseif ($type === 'certification' && $id > 0) {
     $stmt = $pdo->prepare('
         SELECT c.file_path, c.cert_name, wp.user_id AS worker_user_id
@@ -175,6 +179,28 @@ if ($type === 'verification' && $id > 0) {
 
     $filePath = $doc['id_document'];
     $downloadName = 'worker_' . $id . '_id_document';
+} elseif ($type === 'resume' && $id > 0) {
+    $stmt = $pdo->prepare('
+        SELECT wp.resume_file_path, wp.user_id AS worker_user_id, u.name AS worker_name
+        FROM worker_profiles wp
+        JOIN users u ON u.id = wp.user_id
+        WHERE wp.id = ?
+    ');
+    $stmt->execute([$id]);
+    $doc = $stmt->fetch();
+
+    if (!$doc || empty($doc['resume_file_path'])) {
+        http_response_code(404);
+        die('Resume document not found.');
+    }
+
+    if ($userRole !== ROLE_ADMIN && (int)$doc['worker_user_id'] !== $userId) {
+        http_response_code(403);
+        die('Access denied.');
+    }
+
+    $filePath = $doc['resume_file_path'];
+    $downloadName = preg_replace('/[^a-zA-Z0-9_\-]/', '_', (string)($doc['worker_name'] ?? 'Worker')) . '_Resume';
 }
 
 if (!$filePath) {
@@ -182,34 +208,55 @@ if (!$filePath) {
     die('Invalid document request parameters.');
 }
 
-// Normalize path
+// Resolve only type-specific, randomized document basenames.
 $baseDir = realpath(dirname(__DIR__));
-// Ensure relative path uses correct directory separators
-$normalizedRelPath = str_replace(['/', '\\'], DIRECTORY_SEPARATOR, ltrim($filePath, '/\\'));
-$fullPath = $baseDir . DIRECTORY_SEPARATOR . $normalizedRelPath;
+$basename = basename(str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $filePath));
+if (!preg_match('/^[A-Za-z0-9][A-Za-z0-9_.-]*\.[A-Za-z0-9]+$/D', $basename)) {
+    http_response_code(404);
+    die('The requested file could not be found on disk.');
+}
 
-// Fallback search in assets/uploads/verifications/ or assets/uploads/ if plain filename stored
-if (!file_exists($fullPath)) {
-    $basename = basename($filePath);
-    $possiblePaths = [
-        $baseDir . DIRECTORY_SEPARATOR . 'assets' . DIRECTORY_SEPARATOR . 'uploads' . DIRECTORY_SEPARATOR . 'verifications' . DIRECTORY_SEPARATOR . $basename,
-        $baseDir . DIRECTORY_SEPARATOR . 'assets' . DIRECTORY_SEPARATOR . 'uploads' . DIRECTORY_SEPARATOR . 'certifications' . DIRECTORY_SEPARATOR . $basename,
-        $baseDir . DIRECTORY_SEPARATOR . 'assets' . DIRECTORY_SEPARATOR . 'uploads' . DIRECTORY_SEPARATOR . 'proofs' . DIRECTORY_SEPARATOR . $basename,
-        $baseDir . DIRECTORY_SEPARATOR . 'assets' . DIRECTORY_SEPARATOR . 'uploads' . DIRECTORY_SEPARATOR . $basename,
-    ];
-    foreach ($possiblePaths as $cand) {
-        if (file_exists($cand)) {
-            $fullPath = $cand;
-            break;
-        }
+$typeDirectoryMap = [
+    'verification' => 'verifications',
+    'worker_id_doc' => 'verifications',
+    'certification' => 'certifications',
+    'proof' => 'proofs',
+    'job' => 'jobs',
+    'complaint' => 'complaints',
+    'portfolio' => 'portfolio',
+    'resume' => 'resumes',
+];
+$documentDirectory = $typeDirectoryMap[$type] ?? null;
+$possiblePaths = [];
+if ($documentDirectory && in_array($documentDirectory, ['verifications', 'resumes'], true)
+    && defined('PRIVATE_STORAGE_PATH') && is_string(PRIVATE_STORAGE_PATH)) {
+    $possiblePaths[] = PRIVATE_STORAGE_PATH . DIRECTORY_SEPARATOR . $documentDirectory . DIRECTORY_SEPARATOR . $basename;
+}
+if ($documentDirectory) {
+    $possiblePaths[] = $baseDir . DIRECTORY_SEPARATOR . 'assets' . DIRECTORY_SEPARATOR . 'uploads'
+        . DIRECTORY_SEPARATOR . $documentDirectory . DIRECTORY_SEPARATOR . $basename;
+}
+
+$realFullPath = null;
+foreach ($possiblePaths as $candidate) {
+    $candidateReal = realpath($candidate);
+    if (!$candidateReal || !is_file($candidateReal)) continue;
+    $allowedRoot = null;
+    $privateRoot = defined('PRIVATE_STORAGE_PATH') && is_string(PRIVATE_STORAGE_PATH)
+        ? realpath(PRIVATE_STORAGE_PATH)
+        : false;
+    if ($privateRoot && str_starts_with($candidateReal, $privateRoot . DIRECTORY_SEPARATOR)) {
+        $allowedRoot = $privateRoot;
+    } else {
+        $allowedRoot = realpath($baseDir . DIRECTORY_SEPARATOR . 'assets' . DIRECTORY_SEPARATOR . 'uploads');
+    }
+    if ($allowedRoot && str_starts_with($candidateReal, $allowedRoot . DIRECTORY_SEPARATOR)) {
+        $realFullPath = $candidateReal;
+        break;
     }
 }
 
-$realFullPath = realpath($fullPath);
-$realUploadsDir = realpath($baseDir . DIRECTORY_SEPARATOR . 'assets' . DIRECTORY_SEPARATOR . 'uploads');
-
-// Prevent path traversal attacks
-if (!$realUploadsDir || !$realFullPath || !str_starts_with($realFullPath, $realUploadsDir . DIRECTORY_SEPARATOR) || !is_file($realFullPath)) {
+if (!$realFullPath) {
     http_response_code(404);
     die('The requested file could not be found on disk.');
 }

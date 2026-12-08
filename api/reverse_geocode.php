@@ -1,104 +1,81 @@
 <?php
-/**
- * Reverse Geocoding Proxy for Bacolod Service Locations
- * Complies with Nominatim usage policy (User-Agent, Referer, caching, rate limiting)
- */
 require_once __DIR__ . '/../includes/auth.php';
+require_once __DIR__ . '/../includes/classes/PrivateReverseGeocoder.php';
 
-header('Content-Type: application/json');
+header('Content-Type: application/json; charset=utf-8');
+header('Cache-Control: private, no-store');
+requireLogin(ROLE_CUSTOMER);
 
-// 1. Require Authentication
-requireLogin();
+function reverseGeocodeRespond(int $status, array $payload): void
+{
+    http_response_code($status);
+    echo json_encode($payload, JSON_INVALID_UTF8_SUBSTITUTE);
+    exit;
+}
 
-// 2. Per-User Rate Limiting (Strictly 1 request per second)
+$method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+if (!in_array($method, ['GET', 'POST'], true)) {
+    header('Allow: GET, POST');
+    reverseGeocodeRespond(405, [
+        'success' => false,
+        'error' => 'method_not_allowed',
+        'message' => 'Use the address lookup form to check a map pin.',
+    ]);
+}
+if ($method === 'POST' && !isValidCsrfToken($_SERVER['HTTP_X_CSRF_TOKEN'] ?? null)) {
+    reverseGeocodeRespond(403, [
+        'success' => false,
+        'error' => 'invalid_csrf',
+        'message' => 'Refresh the page and try selecting the pin again.',
+    ]);
+}
+
+$input = $method === 'POST' ? $_POST : $_GET;
+$lat = filter_var($input['lat'] ?? null, FILTER_VALIDATE_FLOAT);
+$lng = filter_var($input['lng'] ?? null, FILTER_VALIDATE_FLOAT);
+if ($lat === false || $lng === false || $lat === null || $lng === null) {
+    reverseGeocodeRespond(400, [
+        'success' => false,
+        'error' => 'invalid_coordinates',
+        'message' => 'Choose a valid map location inside Bacolod City.',
+    ]);
+}
+
+if (!isWithinBacolodBoundary((float)$lat, (float)$lng)) {
+    reverseGeocodeRespond(422, [
+        'success' => false,
+        'error' => 'outside_service_area',
+        'message' => 'The selected pin is outside Bacolod City.',
+    ]);
+}
+
+$privateEndpoint = is_string(PRIVATE_REVERSE_GEOCODER_URL) ? trim(PRIVATE_REVERSE_GEOCODER_URL) : '';
+if ($privateEndpoint === '') {
+    reverseGeocodeRespond(503, [
+        'success' => false,
+        'error' => 'reverse_geocoder_disabled',
+        'message' => 'The pin is inside Bacolod City, but private automatic address lookup is not configured. Enter the address manually.',
+    ]);
+}
+
 $now = microtime(true);
 $lastRequest = (float)($_SESSION['last_geocode_time'] ?? 0.0);
 if (($now - $lastRequest) < 1.0) {
-    http_response_code(429);
-    echo json_encode([
+    reverseGeocodeRespond(429, [
         'success' => false,
-        'error'   => 'Rate limit exceeded. Please wait at least 1 second between geocoding requests.'
+        'error' => 'rate_limited',
+        'message' => 'Please wait a moment before looking up another map pin.',
     ]);
-    exit;
 }
 $_SESSION['last_geocode_time'] = $now;
 
-$lat = filter_input(INPUT_GET, 'lat', FILTER_VALIDATE_FLOAT);
-$lng = filter_input(INPUT_GET, 'lng', FILTER_VALIDATE_FLOAT);
-
-if ($lat === false || $lng === false || $lat === null || $lng === null) {
-    echo json_encode(['success' => false, 'address' => null]);
-    exit;
+try {
+    $geocoder = new PrivateReverseGeocoder($privateEndpoint);
+    reverseGeocodeRespond(200, $geocoder->lookup((float)$lat, (float)$lng));
+} catch (PrivateReverseGeocoderException $exception) {
+    reverseGeocodeRespond($exception->httpStatus, [
+        'success' => false,
+        'error' => $exception->errorCode,
+        'message' => $exception->getMessage(),
+    ]);
 }
-
-// Bacolod bounding box sanity check (approx 10.5 to 10.85 lat, 122.8 to 123.15 lng)
-if ($lat < 10.5 || $lat > 10.85 || $lng < 122.8 || $lng > 123.15) {
-    echo json_encode(['success' => false, 'address' => null, 'message' => 'Coordinates outside service area']);
-    exit;
-}
-
-// 3. Cache outside the web root (in system temp directory)
-$cacheDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'fixitpro_geocode_cache';
-if (!is_dir($cacheDir)) {
-    @mkdir($cacheDir, 0755, true);
-}
-
-// Cache key based on rounded coords (approx 10m precision)
-$cacheKey = md5(round($lat, 4) . ',' . round($lng, 4));
-$cacheFile = $cacheDir . DIRECTORY_SEPARATOR . $cacheKey . '.json';
-
-if (file_exists($cacheFile) && (time() - filemtime($cacheFile) < 86400 * 7)) {
-    $cached = @file_get_contents($cacheFile);
-    if ($cached) {
-        echo $cached;
-        exit;
-    }
-}
-
-// 4. Build headers using config.local.php constants (no invented domains)
-$email = defined('NOMINATIM_EMAIL') && NOMINATIM_EMAIL !== '' ? NOMINATIM_EMAIL : null;
-$referer = defined('NOMINATIM_REFERER') && NOMINATIM_REFERER !== '' ? NOMINATIM_REFERER : null;
-
-$userAgent = $email ? "FixItPro-Bacolod/1.0 ({$email})" : "FixItPro-Bacolod/1.0";
-
-$headerLines = [
-    "User-Agent: {$userAgent}",
-    "Accept-Language: en-PH,en;q=0.9",
-];
-if ($referer) {
-    $headerLines[] = "Referer: {$referer}";
-}
-
-$url = 'https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=' . urlencode((string)$lat) . '&lon=' . urlencode((string)$lng) . '&addressdetails=1';
-
-$context = stream_context_create([
-    'http' => [
-        'method'        => 'GET',
-        'header'        => implode("\r\n", $headerLines) . "\r\n",
-        'timeout'       => 4,
-        'ignore_errors' => true,
-    ]
-]);
-
-$response = @file_get_contents($url, false, $context);
-
-if (!$response) {
-    echo json_encode(['success' => false, 'address' => null]);
-    exit;
-}
-
-$data = json_decode($response, true);
-if (!is_array($data) || empty($data['address'])) {
-    echo json_encode(['success' => false, 'address' => null]);
-    exit;
-}
-
-$payload = json_encode([
-    'success' => true,
-    'address' => $data['address'],
-    'display_name' => $data['display_name'] ?? '',
-]);
-
-@file_put_contents($cacheFile, $payload);
-
-echo $payload;

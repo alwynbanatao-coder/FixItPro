@@ -19,26 +19,26 @@ ob_start();
 include __DIR__ . '/../includes/sidebar.php';
 $sidebarHtml = ob_get_clean();
 
-// 1. Portfolio must NOT be a top-level nav item in sidebar
-assert(strpos($sidebarHtml, "nav-label\">Portfolio</span>") === false, "Portfolio must NOT be a top-level nav item in sidebar");
-
-// 2. Verifications must be in the sidebar and active
-assert(strpos($sidebarHtml, "nav-label\">Verifications</span>") !== false, "Verifications must be in sidebar");
-assert(strpos($sidebarHtml, "class=\"nav-item active\"><span class=\"nav-icon\">") !== false, "Verifications must be active on verifications.php");
+// 1. The admin review queue groups verification and moderation routes.
+assert(strpos($sidebarHtml, "nav-label\">Review Queue</span>") !== false, "Review Queue must be in the sidebar");
+assert(strpos($sidebarHtml, "class=\"nav-item active\"><span class=\"nav-icon\">") !== false, "Review Queue must be active on verifications.php");
 
 // 3. Test active on portfolio.php as well
 $_SERVER['PHP_SELF'] = (parse_url(BASE_URL, PHP_URL_PATH) ?: '') . '/admin/portfolio.php';
 ob_start();
 include __DIR__ . '/../includes/sidebar.php';
 $sidebarPortHtml = ob_get_clean();
-assert(strpos($sidebarPortHtml, "class=\"nav-item active\"><span class=\"nav-icon\">") !== false, "Verifications must also be active on portfolio.php");
-echo "PASS: Sidebar correctly displays Verifications and omits top-level Portfolio.\n";
+assert(strpos($sidebarPortHtml, "class=\"nav-item active\"><span class=\"nav-icon\">") !== false, "Review Queue must also be active on portfolio.php");
+echo "PASS: Sidebar correctly groups portfolio moderation under Review Queue.\n";
 
-echo "=== TEST 2: admin/portfolio.php Backward-Compatible Redirect ===\n";
+echo "=== TEST 2: admin/portfolio.php Moderation Interface ===\n";
 $portCode = file_get_contents(__DIR__ . '/../admin/portfolio.php');
-assert(strpos($portCode, "redirect('/admin/verifications.php?'") !== false, "portfolio.php must redirect to verifications.php");
-assert(strpos($portCode, "\$params['type'] = 'portfolio'") !== false, "portfolio.php must default type to portfolio");
-echo "PASS: portfolio.php redirects cleanly to verifications.php?type=portfolio.\n";
+assert(strpos($portCode, 'Portfolio Moderation') !== false, "portfolio.php must render standalone moderation");
+assert(strpos($portCode, "value=\"approve\"") !== false, "portfolio.php must provide an approve action");
+assert(strpos($portCode, "value=\"hide\"") !== false, "portfolio.php must provide a hide action");
+assert(strpos($portCode, "value=\"archive\"") !== false, "portfolio.php must archive items for the remove action");
+assert(strpos($portCode, 'api/serve_document.php?type=portfolio') !== false, "portfolio previews must use the authorized media route");
+echo "PASS: portfolio.php provides approve, hide, archive, and protected previews.\n";
 
 echo "=== TEST 3: admin/verifications.php Tabs & Portfolio Queue ===\n";
 $_GET = ['type' => 'portfolio'];
@@ -61,7 +61,7 @@ include __DIR__ . '/../admin/users.php';
 $usersHtml = ob_get_clean();
 
 assert(strpos($usersHtml, 'View Portfolio') !== false, "Worker rows must display 'View Portfolio' link");
-assert(strpos($usersHtml, 'admin/verifications.php?type=portfolio') !== false, "'View Portfolio' link must route to verifications.php?type=portfolio");
+assert(strpos($usersHtml, 'admin/portfolio.php?q=') !== false, "'View Portfolio' link must route to the portfolio moderation page");
 echo "PASS: users.php displays contextual View Portfolio links for workers.\n";
 
 echo "=== TEST 5: Portfolio Moderation Action via admin/verifications.php ===\n";

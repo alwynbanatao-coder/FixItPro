@@ -1,6 +1,8 @@
 <?php
 require_once __DIR__ . '/../includes/auth.php';
 requireLogin(ROLE_WORKER);
+require_once __DIR__ . '/../includes/payment_acknowledgment_view.php';
+require_once __DIR__ . '/../includes/classes/SpecificQuoteReviewService.php';
 $user = getCurrentUser();
 $pdo  = getDB();
 $wp   = getCurrentWorkerProfile();
@@ -9,18 +11,20 @@ $wp   = getCurrentWorkerProfile();
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     verifyCsrf();
 
+    $pubReviewFilter = SpecificQuoteReviewService::publishedWorkerReviewSql($pdo);
+
     if ($_POST['action'] === 'reply_review') {
         $reviewId = (int)($_POST['review_id'] ?? 0);
         $reply = trim($_POST['worker_reply'] ?? '');
 
-        $stmt = $pdo->prepare('SELECT id, worker_reply FROM reviews WHERE id=? AND worker_id=?');
+        $stmt = $pdo->prepare("SELECT id, worker_reply FROM reviews WHERE id=? AND worker_id=? AND {$pubReviewFilter}");
         $stmt->execute([$reviewId, $user['id']]);
         $review = $stmt->fetch();
 
         if ($review && empty($review['worker_reply'])) {
             $reply = mb_substr($reply, 0, 2000);
             if ($reply !== '') {
-                $pdo->prepare('UPDATE reviews SET worker_reply=?, worker_replied_at=NOW() WHERE id=? AND worker_id=?')->execute([$reply, $reviewId, $user['id']]);
+                $pdo->prepare("UPDATE reviews SET worker_reply=?, worker_replied_at=NOW() WHERE id=? AND worker_id=? AND {$pubReviewFilter}")->execute([$reply, $reviewId, $user['id']]);
                 flash('success', 'Your reply was published successfully.');
             }
         }
@@ -29,14 +33,63 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     if ($_POST['action'] === 'report_review') {
         $reviewId = (int)($_POST['review_id'] ?? 0);
         $reason = trim($_POST['reason'] ?? '');
+        $isAjaxReport = ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') === 'XMLHttpRequest'
+            && str_contains((string)($_SERVER['HTTP_ACCEPT'] ?? ''), 'application/json');
+        $reportSaved = false;
 
         if ($reviewId > 0 && $reason !== '') {
-            $stmt = $pdo->prepare('SELECT id FROM reviews WHERE id=? AND worker_id=?');
-            $stmt->execute([$reviewId, $user['id']]);
-            if ($stmt->fetch()) {
-                $pdo->prepare('INSERT INTO review_reports (review_id, reported_by, reason, status) VALUES (?, ?, ?, "pending")')->execute([$reviewId, $user['id'], mb_substr($reason, 0, 255)]);
-                flash('success', 'Review reported. Our team will review it shortly.');
+            $pdo->beginTransaction();
+            try {
+                // Serializing on the published review makes retries and parallel reports one pending action.
+                $stmt = $pdo->prepare("SELECT id FROM reviews WHERE id=? AND worker_id=? AND {$pubReviewFilter} FOR UPDATE");
+                $stmt->execute([$reviewId, $user['id']]);
+                if ($stmt->fetch()) {
+                    $existing = $pdo->prepare("SELECT id FROM review_reports WHERE review_id=? AND reported_by=? AND status='pending' LIMIT 1");
+                    $existing->execute([$reviewId, $user['id']]);
+                    if (!$existing->fetchColumn()) {
+                        $pdo->prepare('INSERT INTO review_reports (review_id, reported_by, reason, status) VALUES (?, ?, ?, "pending")')->execute([$reviewId, $user['id'], mb_substr($reason, 0, 255)]);
+                        $reportId = (int)$pdo->lastInsertId();
+                        $adminIds = $pdo->query("SELECT id FROM users WHERE role = 'admin' AND is_active = 1")->fetchAll(PDO::FETCH_COLUMN);
+                        if ($adminIds) {
+                            $adminTitle = 'Review Flagged for Moderation';
+                            $adminLink = BASE_URL . '/admin/reviews.php';
+                            $adminBody = 'Worker ' . ($user['name'] ?? 'account') . ' flagged Review #' . $reviewId . ' for administrator moderation. Open ' . $adminLink;
+                            foreach ($adminIds as $adminId) {
+                                try {
+                                    $pdo->prepare(
+                                        'INSERT INTO notifications (user_id, type, title, message, dedupe_key)
+                                         VALUES (?, "complaint", ?, ?, ?)
+                                         ON DUPLICATE KEY UPDATE id = id'
+                                    )->execute([
+                                        (int)$adminId,
+                                        $adminTitle,
+                                        $adminBody,
+                                        "review_report:{$reportId}:admin:" . (int)$adminId,
+                                    ]);
+                                } catch (Throwable $notifErr) {
+                                    try {
+                                        $pdo->prepare('INSERT INTO notifications (user_id, type, title, message) VALUES (?, "complaint", ?, ?)')
+                                            ->execute([(int)$adminId, $adminTitle, $adminBody]);
+                                    } catch (Throwable $ignored) {}
+                                }
+                            }
+                        }
+                    }
+                    $reportSaved = true;
+                }
+                $pdo->commit();
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) $pdo->rollBack();
+                throw $e;
             }
+            if ($reportSaved && !$isAjaxReport) flash('success', 'Review reported. Our team will review it shortly.');
+        }
+        if ($isAjaxReport) {
+            header('Content-Type: application/json');
+            http_response_code($reportSaved ? 200 : 422);
+            echo json_encode(['success' => $reportSaved,
+                'message' => $reportSaved ? 'Review reported. Our team will review it shortly.' : 'This review could not be reported.']);
+            exit;
         }
     }
 
@@ -50,8 +103,7 @@ $jobStats = $pdo->prepare("
         SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END)            AS completed,
         SUM(CASE WHEN status='cancelled' THEN 1 ELSE 0 END)            AS cancelled,
         SUM(CASE WHEN status='cancelled' AND cancelled_by='worker' THEN 1 ELSE 0 END) AS worker_cancelled,
-        SUM(CASE WHEN status IN ('accepted','arrived','in_progress') THEN 1 ELSE 0 END) AS active,
-        COALESCE(SUM(CASE WHEN status='completed' THEN total_price ELSE 0 END), 0) AS total_earnings
+        SUM(CASE WHEN status IN ('accepted','arrived','in_progress') THEN 1 ELSE 0 END) AS active
     FROM bookings
     WHERE worker_id = ?
 ");
@@ -74,15 +126,19 @@ $totalCompleted->execute([$user['id']]);
 $totalCompleted = (int)$totalCompleted->fetchColumn();
 $totalPages = ceil($totalCompleted / $limit);
 
+$scopeSql = BookingPricing::serviceScopeSql('b', 'c');
+$totalSql = BookingPricing::displayTotalSql('b');
 $completedJobs = $pdo->prepare("
-    SELECT b.id, b.scheduled_at, b.updated_at, b.address, b.total_price, b.requires_admin_review,
-           c.name AS cat_name, c.icon AS cat_icon,
+    SELECT b.id, b.booking_model, b.accepted_quotation_id, b.scheduled_at, b.updated_at, b.address,
+           b.estimated_labor_cost AS legacy_estimated_labor_cost,
+           {$totalSql} AS estimated_labor_cost,
+           {$scopeSql} AS cat_name, c.icon AS cat_icon,
            u.name AS customer_name,
            r.rating, r.comment
     FROM bookings b
-    JOIN categories c ON b.category_id = c.id
+    LEFT JOIN categories c ON b.category_id = c.id
     JOIN users u ON b.customer_id = u.id
-    LEFT JOIN reviews r ON r.booking_id = b.id
+    LEFT JOIN reviews r ON r.booking_id = b.id AND " . SpecificQuoteReviewService::publishedWorkerReviewSql($pdo, 'r') . "
     WHERE b.worker_id = ? AND b.status = 'completed'
     ORDER BY b.updated_at DESC
     LIMIT ? OFFSET ?
@@ -90,22 +146,50 @@ $completedJobs = $pdo->prepare("
 $completedJobs->execute([$user['id'], $limit, $offset]);
 $completedJobs = $completedJobs->fetchAll();
 
+$paymentInstalled = PaymentAcknowledgmentService::installed($pdo);
+$paymentSummary = PaymentAcknowledgmentService::getWorkerEarningsSummary($pdo, (int)$user['id']);
+$completedJobPayments = $completedJobs
+    ? PaymentAcknowledgmentService::getForBookings($pdo, array_column($completedJobs, 'id'))
+    : [];
+
+$earningsStatusFilter = is_string($_GET['payment_status'] ?? null) ? $_GET['payment_status'] : 'all';
+if (!in_array($earningsStatusFilter, ['all', 'confirmed', 'pending_customer', 'not_received', 'disputed'], true)) {
+    $earningsStatusFilter = 'all';
+}
+$earningsPage = max(1, (int)($_GET['epage'] ?? 1));
+$earningsLimit = 10;
+$earningsHistoryData = PaymentAcknowledgmentService::getWorkerEarningsHistory(
+    $pdo,
+    (int)$user['id'],
+    $earningsLimit,
+    ($earningsPage - 1) * $earningsLimit,
+    $earningsStatusFilter
+);
+$earningsTotalCount = $earningsHistoryData['total'];
+$earningsHistoryRows = $earningsHistoryData['rows'];
+$earningsTotalPages = max(1, (int)ceil($earningsTotalCount / $earningsLimit));
+
 // ── Reviews received (Detailed) ──────────────────────────────
 $reviews = $pdo->prepare("
     SELECT r.id, r.rating, r.punctuality_rating, r.quality_rating, r.communication_rating,
            r.comment, r.worker_reply, r.worker_replied_at, r.created_at,
            u.name AS customer_name,
            b.id AS booking_id, b.scheduled_at,
-           c.name AS cat_name, c.icon AS cat_icon
+           {$scopeSql} AS cat_name, c.icon AS cat_icon
     FROM reviews r
     JOIN users u ON r.customer_id = u.id
     JOIN bookings b ON r.booking_id = b.id
-    JOIN categories c ON b.category_id = c.id
-    WHERE r.worker_id = ? AND r.is_hidden = 0
+    LEFT JOIN categories c ON b.category_id = c.id
+    WHERE r.worker_id = ? AND " . SpecificQuoteReviewService::publishedWorkerReviewSql($pdo, 'r') . "
     ORDER BY r.created_at DESC
 ");
 $reviews->execute([$user['id']]);
 $reviews = $reviews->fetchAll();
+
+$liveReviewCount = count($reviews);
+$liveAvgRating = $liveReviewCount > 0
+    ? round(array_sum(array_map(static fn(array $review): float => (float)$review['rating'], $reviews)) / $liveReviewCount, 2)
+    : 0.0;
 
 // Rating distribution
 $ratingDist = [1 => 0, 2 => 0, 3 => 0, 4 => 0, 5 => 0];
@@ -138,28 +222,36 @@ $workerNoShowComplaintsStmt = $pdo->prepare("
 $workerNoShowComplaintsStmt->execute([$user['id']]);
 $workerNoShowComplaints = $workerNoShowComplaintsStmt->fetchAll(PDO::FETCH_ASSOC);
 
-$pageTitle = 'Reports & Reviews';
+$pageTitle = 'Reports & Earnings';
+$extraHead = '<link rel="stylesheet" href="' . e(BASE_URL) . '/assets/css/worker_phase3b.css?v=' . filemtime(__DIR__ . '/../assets/css/worker_phase3b.css') . '">';
+$shellModule = BASE_URL . '/assets/js/shell_pages/worker_reports.js?v=' . filemtime(__DIR__ . '/../assets/js/shell_pages/worker_reports.js');
 include __DIR__ . '/../includes/header.php';
 ?>
 
-<div class="page-header">
+<div class="page-header worker-page-header worker-reports-header">
   <div>
-    <h1><?= svgIcon('chart', 28) ?> Reports & Reviews</h1>
-    <p>Completed jobs, earnings analysis, and customer feedback.</p>
+    <h1>Reports &amp; Earnings</h1>
+    <p>Track completed jobs, cash acknowledgments, and customer reviews.</p>
   </div>
-  <span style="font-size:.8rem;color:var(--text-muted)">As of <?= date('M d, Y') ?></span>
+  <span style="font-size:.75rem;color:var(--text-muted)">As of <?= date('M d, Y') ?></span>
 </div>
 
 <?php $flashSuccess = getFlash('success'); if ($flashSuccess): ?>
 <div class="alert alert-success" style="margin-bottom:1.5rem;"><?= e($flashSuccess) ?></div>
 <?php endif; ?>
 <?php $flashError = getFlash('error'); if ($flashError): ?>
-<div class="alert alert-danger" style="margin-bottom:1.5rem;"><?= e($flashError) ?></div>
+<div class="alert alert-danger" role="alert" aria-live="polite" style="margin-bottom:1.5rem;"><?= e($flashError) ?></div>
 <?php endif; ?>
+
+<nav class="worker-report-jumps" role="tablist" aria-label="Report sections">
+  <a href="#completed-jobs" role="tab" data-tab-target="#completed-jobs" data-tab-group="worker-reports" aria-selected="true" class="is-active">Completed jobs <span><?= (int)$totalCompleted ?></span></a>
+  <?php if($paymentInstalled): ?><a href="#earnings-history" role="tab" data-tab-target="#earnings-history" data-tab-group="worker-reports" aria-selected="false">Cash history <span><?= (int)$earningsTotalCount ?></span></a><?php endif; ?>
+  <a href="#reviews" role="tab" data-tab-target="#reviews" data-tab-group="worker-reports" aria-selected="false">Customer reviews <span><?= count($reviews) ?></span></a>
+</nav>
 
 <?php if ($workerNoShowComplaints): ?>
 <section class="card mb-3" aria-labelledby="worker-no-show-title">
-  <h2 id="worker-no-show-title" style="font-size:1.1rem">Worker no-show complaints</h2>
+  <h2 id="worker-no-show-title" style="font-size:1.25rem">Worker no-show complaints</h2>
   <p>These allegations are under administrator review. You may submit one statement per complaint; the administrator can see it before deciding.</p>
   <?php foreach ($workerNoShowComplaints as $complaint): ?>
   <article style="border-top:1px solid var(--border);padding:1rem 0">
@@ -178,7 +270,7 @@ include __DIR__ . '/../includes/header.php';
         <input type="hidden" name="complaint_id" value="<?= (int)$complaint['id'] ?>">
         <label for="worker-complaint-reply-<?= (int)$complaint['id'] ?>">Your one-time statement to the administrator</label>
         <textarea id="worker-complaint-reply-<?= (int)$complaint['id'] ?>" name="reply" class="form-control" rows="3" minlength="5" maxlength="2000" required></textarea>
-        <div data-reply-error class="alert alert-danger" hidden></div>
+        <div data-reply-error class="alert alert-danger" role="alert" aria-live="polite" hidden></div>
         <button type="submit" class="btn btn-primary">Submit statement once</button>
       </form>
     <?php endif; ?>
@@ -188,15 +280,7 @@ include __DIR__ . '/../includes/header.php';
 <?php endif; ?>
 
 <!-- ── KPI Cards ──────────────────────────────────────────── -->
-<div class="kpi-grid" style="grid-template-columns:repeat(auto-fit, minmax(210px, 1fr));gap:1rem;margin-bottom:1.5rem">
-  <div class="kpi-card">
-    <div class="kpi-info">
-      <span class="kpi-label">Total Earnings</span>
-      <span class="kpi-value" style="color:#10B981;">₱<?= number_format((float)($jobStats['total_earnings'] ?? 0), 2) ?></span>
-      <span class="kpi-change up">From completed jobs</span>
-    </div>
-    <div class="kpi-icon green"><?= svgIcon('money', 28) ?></div>
-  </div>
+<div class="kpi-grid" data-worker-report-metrics>
   <div class="kpi-card">
     <div class="kpi-info">
       <span class="kpi-label">Jobs Completed</span>
@@ -208,8 +292,8 @@ include __DIR__ . '/../includes/header.php';
   <a class="kpi-card" href="#reviews" style="text-decoration:none;color:inherit;cursor:pointer;" title="Jump to customer reviews">
     <div class="kpi-info">
       <span class="kpi-label">Avg Rating</span>
-      <span class="kpi-value" style="display:inline-flex;align-items:center;gap:4px;"><?= number_format($wp['avg_rating'] ?? 0, 1) ?> <?= svgIcon('star', 18) ?></span>
-      <span class="kpi-change up">▲ from <?= count($reviews) ?> reviews</span>
+      <span class="kpi-value" style="display:inline-flex;align-items:center;gap:4px;"><?= number_format($liveAvgRating, 1) ?> <?= svgIcon('star', 18) ?></span>
+      <span class="kpi-change up">From <?= count($reviews) ?> reviews</span>
     </div>
     <div class="kpi-icon purple"><?= svgIcon('star', 28) ?></div>
   </a>
@@ -218,46 +302,70 @@ include __DIR__ . '/../includes/header.php';
       <span class="kpi-label">Cancelled Jobs</span>
       <span class="kpi-value"><?= (int)($jobStats['cancelled'] ?? 0) ?></span>
       <span class="kpi-change <?= ($jobStats['cancelled'] ?? 0) > 0 ? 'down' : 'up' ?>">
-        <?= (int)($jobStats['worker_cancelled'] ?? 0) ?> cancelled by you ·
-        <?= (int)($jobStats['total_jobs'] ?? 0) ?> total bookings
+        <?= (int)($jobStats['worker_cancelled'] ?? 0) ?> by you · <?= (int)($jobStats['total_jobs'] ?? 0) ?> total
       </span>
     </div>
     <div class="kpi-icon blue"><?= svgIcon('clipboard', 28) ?></div>
   </div>
   <div class="kpi-card">
     <div class="kpi-info">
-      <span class="kpi-label">Upheld No-Show Reports</span>
+      <span class="kpi-label">No-Show Reports</span>
       <span class="kpi-value"><?= $upheldWorkerNoShows ?></span>
-      <span class="kpi-change">Administrator-adjudicated worker no-shows</span>
+      <span class="kpi-change">Adjudicated worker no-shows</span>
     </div>
     <div class="kpi-icon blue"><?= svgIcon('alert', 28) ?></div>
   </div>
 </div>
 
+<?php if ($paymentInstalled): ?>
+<div class="worker-payment-summary-strip" aria-label="Worker cash payment totals">
+  <div class="worker-payment-summary-card">
+    <div class="kpi-info">
+      <span class="kpi-label">Total Mutually Acknowledged Cash Earnings</span>
+      <span class="kpi-value payment-money">₱<?= number_format($paymentSummary['confirmed_total'], 2) ?></span>
+      <span class="kpi-change up"><?= (int)$paymentSummary['confirmed_count'] ?> confirmed <?= (int)$paymentSummary['confirmed_count'] === 1 ? 'payment' : 'payments' ?></span>
+    </div>
+    <div class="kpi-icon green"><?= svgIcon('money', 24) ?></div>
+  </div>
+  <div class="worker-payment-summary-card">
+    <div class="kpi-info">
+      <span class="kpi-label">Pending Cash Acknowledgments</span>
+      <span class="kpi-value payment-money"><?= (int)$paymentSummary['pending_count'] ?></span>
+      <span class="kpi-change">₱<?= number_format($paymentSummary['pending_amount'], 2) ?> awaiting customer response</span>
+    </div>
+    <div class="kpi-icon yellow"><?= svgIcon('time', 24) ?></div>
+  </div>
+  <div class="worker-payment-summary-card">
+    <div class="kpi-info">
+      <span class="kpi-label">Unrecorded / Not Yet Received</span>
+      <span class="kpi-value payment-money"><?= (int)$paymentSummary['unrecorded_completed_count'] + (int)$paymentSummary['not_received_count'] ?></span>
+      <span class="kpi-change"><?= (int)$paymentSummary['disputed_count'] ?> disputed</span>
+    </div>
+    <div class="kpi-icon blue"><?= svgIcon('clipboard', 24) ?></div>
+  </div>
+</div>
+<?php endif; ?>
+
 <!-- ── Jobs Chart + Rating Breakdown ─────────────────────── -->
+<?php if ($monthlyJobs || $reviews): ?>
 <div class="reports-charts-grid">
 
   <!-- Monthly jobs chart -->
+  <?php if ($monthlyJobs): ?>
   <div class="chart-card">
     <h3 style="margin-bottom:1rem">Completed Jobs — Last 6 Months</h3>
-    <?php if (!empty($monthlyJobs)): ?>
     <div class="chart-wrap" style="height:220px"><canvas id="jobsChart"></canvas></div>
-    <?php else: ?>
-    <div class="empty-state" style="padding:2rem">
-      <div class="icon"><?= svgIcon('clipboard', 48) ?></div>
-      <h3>No completed jobs yet</h3>
-      <p>Accept and complete bookings to see your trend.</p>
-    </div>
-    <?php endif; ?>
   </div>
+  <?php endif; ?>
 
   <!-- Rating breakdown -->
+  <?php if ($reviews): ?>
   <a href="#reviews" class="card" style="text-decoration:none;color:inherit;display:block;cursor:pointer;" title="Jump to customer reviews">
     <h3 style="margin-bottom:1.25rem;display:flex;align-items:center;gap:6px;"><?= svgIcon('star', 18) ?> Rating Breakdown</h3>
     <div style="display:flex;flex-direction:column;gap:.625rem">
       <?php for ($s = 5; $s >= 1; $s--): ?>
       <?php $cnt = $ratingDist[$s]; $total = max(1, count($reviews)); $pct = round($cnt/$total*100); ?>
-      <div style="display:flex;align-items:center;gap:.75rem;font-size:.85rem">
+      <div style="display:flex;align-items:center;gap:.75rem;font-size:.875rem">
         <span style="color:var(--color-warning);width:28px;text-align:right;font-weight:600;display:inline-flex;align-items:center;justify-content:flex-end;gap:2px;"><?= $s ?><?= svgIcon('star', 12) ?></span>
         <div style="flex:1;height:10px;background:var(--bg-secondary);border-radius:999px;overflow:hidden">
           <div style="height:100%;width:<?= $pct ?>%;background:var(--color-warning);border-radius:999px;transition:width .6s"></div>
@@ -267,28 +375,16 @@ include __DIR__ . '/../includes/header.php';
       <?php endfor; ?>
     </div>
     <div style="margin-top:1.25rem;padding-top:1rem;border-top:1px solid var(--border);text-align:center">
-      <div style="font-size:2.5rem;font-weight:800;color:var(--color-warning)"><?= number_format($wp['avg_rating'] ?? 0, 1) ?></div>
-      <div style="font-size:.8rem;color:var(--text-muted);margin-top:.25rem">out of 5.0 · <?= count($reviews) ?> reviews</div>
+      <div class="worker-rating-text" style="font-size:1.25rem;font-weight:800;"><?= number_format($liveAvgRating, 1) ?></div>
+      <div style="font-size:.75rem;color:var(--text-muted);margin-top:.25rem">out of 5.0 · <?= count($reviews) ?> reviews</div>
     </div>
   </a>
+  <?php endif; ?>
 </div>
-
-<style>
-.reports-charts-grid {
-  display: grid;
-  grid-template-columns: 2fr 1fr;
-  gap: 1.5rem;
-  margin-bottom: 1.5rem;
-}
-@media (max-width: 768px) {
-  .reports-charts-grid {
-    grid-template-columns: 1fr;
-  }
-}
-</style>
+<?php endif; ?>
 
 <!-- ── Completed Jobs Table ─────────────────────────────── -->
-<div class="table-wrapper" style="margin-bottom:1.5rem">
+<div id="completed-jobs" role="tabpanel" data-tab-group="worker-reports" class="table-wrapper" style="margin-bottom:1.5rem">
   <div class="table-header">
     <h3 style="display:flex;align-items:center;gap:6px;"><?= svgIcon('checkmark', 20) ?> Completed Jobs <span class="badge badge-neutral"><?= $totalCompleted ?></span></h3>
   </div>
@@ -299,13 +395,14 @@ include __DIR__ . '/../includes/header.php';
     <p>Accept and complete bookings to see your work history here.</p>
   </div>
   <?php else: ?>
-  <table>
+  <table class="table-adaptive-cards worker-reports-table">
     <thead>
       <tr>
         <th>#</th>
         <th>Service</th>
         <th>Customer</th>
-        <th>Earnings</th>
+        <th>Estimated / Agreed price</th>
+        <th>Cash Payment</th>
         <th>Date Completed</th>
         <th>Address</th>
         <th>Rating</th>
@@ -313,41 +410,70 @@ include __DIR__ . '/../includes/header.php';
       </tr>
     </thead>
     <tbody>
-      <?php foreach ($completedJobs as $b): ?>
+      <?php foreach ($completedJobs as $b):
+        $bPay = $completedJobPayments[(int)$b['id']] ?? null;
+      ?>
       <tr>
-        <td style="color:var(--text-muted);font-size:.8rem">#<?= $b['id'] ?></td>
-        <td>
+        <td data-label="#">#<?= $b['id'] ?></td>
+        <td data-label="Service">
           <div style="display:flex;align-items:center;gap:.5rem">
             <span><?= getCategoryIconSvg($b['cat_icon'] ?? $b['cat_name'], 18) ?></span>
             <span style="font-weight:600"><?= e($b['cat_name']) ?></span>
           </div>
         </td>
-        <td style="font-size:.875rem"><?= e($b['customer_name']) ?></td>
-        <td style="font-weight:700;color:#10B981;font-size:0.9rem;">
-          <?php if (!empty($b['requires_admin_review'])): ?>
-            <span class="badge" style="background:rgba(245,158,11,0.15);color:#D97706;border:1px solid rgba(245,158,11,0.4);font-size:0.75rem;padding:2px 6px;">Overtime Review Pending</span>
-            <small style="display:block;color:var(--text-muted);font-size:0.68rem;font-weight:normal;">Awaiting admin price confirmation</small>
+        <td data-label="Customer"><?= e($b['customer_name']) ?></td>
+        <td data-label="Estimated / Agreed price" class="payment-money">
+          <?php if (($b['booking_model'] ?? 'legacy_hourly') === 'specific_quote'): ?>
+            <?= (float)($b['estimated_labor_cost'] ?? 0) > 0 ? 'Agreed ₱' . number_format((float)$b['estimated_labor_cost'], 2) : '—' ?>
           <?php else: ?>
-            ₱<?= number_format((float)($b['total_price'] ?? 0), 2) ?>
+            <?= $b['legacy_estimated_labor_cost'] !== null ? 'Est. ₱' . number_format((float)$b['legacy_estimated_labor_cost'], 2) : '—' ?>
           <?php endif; ?>
         </td>
-        <td style="font-size:.8rem;color:var(--text-muted)"><?= date('M d, Y', strtotime($b['updated_at'])) ?></td>
-        <td style="font-size:.8rem;color:var(--text-secondary);max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+        <td data-label="Cash Payment">
+          <div style="display:flex;flex-direction:column;gap:.25rem;align-items:flex-start;">
+            <?= paymentStatusBadge($bPay['status'] ?? null) ?>
+            <?php if ($bPay && $bPay['reported_amount'] !== null): ?>
+              <span class="payment-money" style="font-size:.82rem;font-weight:700;color:var(--text-primary);">
+                <?= $bPay['status'] === 'confirmed' ? 'Confirmed: ' : 'Reported: ' ?>₱<?= number_format((float)($bPay['status'] === 'confirmed' ? $bPay['confirmed_amount'] : $bPay['reported_amount']), 2) ?>
+              </span>
+            <?php endif; ?>
+          </div>
+        </td>
+        <td data-label="Date Completed" style="color:var(--text-muted);"><?= date('M d, Y', strtotime($b['updated_at'])) ?></td>
+        <td data-label="Address" title="<?= e($b['address']) ?>">
           <?= e($b['address']) ?>
         </td>
-        <td>
+        <td data-label="Rating">
           <?php if ($b['rating']): ?>
           <span style="display:inline-flex;align-items:center;">
             <?= renderStarRating((int)$b['rating'], 5, 14) ?>
           </span>
           <?php else: ?>
-          <span style="color:var(--text-muted);font-size:.8rem">No review</span>
+          <span style="color:var(--text-muted);font-size:.75rem">No review</span>
           <?php endif; ?>
         </td>
-        <td>
-          <button type="button" onclick="fileComplaint(<?= (int)$b['id'] ?>, '<?= e(addslashes($b['cat_name'])) ?>')" class="btn btn-sm btn-ghost" style="color:var(--color-danger);border:1px solid var(--border);display:inline-flex;align-items:center;gap:4px;" title="Report Dispute / Customer Issue">
-            <?= svgIcon('alert', 12) ?> Report
-          </button>
+        <td data-label="Actions">
+          <div style="display:flex;align-items:center;gap:.4rem;flex-wrap:wrap;">
+            <?php
+              if (($b['booking_model'] ?? 'legacy_hourly') === 'specific_quote' && BookingPricing::specificQuoteEnabled($pdo) && SpecificQuoteReviewService::schemaReady($pdo)) {
+                $wElig = SpecificQuoteReviewService::eligibilityForBooking($pdo, (int)$b['id']);
+                if ($wElig['eligible']) {
+                  $wRevState = SpecificQuoteReviewService::visibleForParticipant($pdo, (int)$b['id'], 'worker', (int)$user['id']);
+                  $wRevLabel = $wRevState['can_submit'] ? 'Rate & Review' : ($wRevState['can_edit'] ? 'Edit Pending Review' : 'View Reviews');
+                  echo '<a href="' . BASE_URL . '/worker/dashboard.php?booking_id=' . (int)$b['id'] . '" class="btn btn-sm ' . (($wRevState['can_submit'] || $wRevState['can_edit']) ? 'btn-primary' : 'btn-outline') . '">' . e($wRevLabel) . '</a>';
+                }
+              } elseif ($paymentInstalled) {
+                $bModalBooking = $b + ['status' => 'completed'];
+                $bBtnLabel = !$bPay
+                  ? 'Record Cash Payment'
+                  : (in_array($bPay['status'], ['confirmed', 'disputed'], true) ? 'View Cash' : 'Update Cash');
+                renderWorkerPaymentModal($pdo, $bModalBooking, $bPay, '/worker/reports.php?page=' . $page . '#completed-jobs', $bBtnLabel, $bPay ? 'btn btn-sm btn-outline' : 'btn btn-sm btn-primary');
+              }
+            ?>
+            <button type="button" onclick="fileComplaint(<?= (int)$b['id'] ?>, '<?= e(addslashes($b['cat_name'])) ?>', <?= (($b['booking_model'] ?? 'legacy_hourly') === 'specific_quote') ? 'true' : 'false' ?>)" class="btn btn-sm btn-ghost worker-report-btn" title="Report Dispute / Customer Issue">
+              <?= svgIcon('alert', 12) ?> Report
+            </button>
+          </div>
         </td>
       </tr>
       <?php endforeach; ?>
@@ -365,15 +491,120 @@ include __DIR__ . '/../includes/header.php';
 </div>
 <?php endif; ?>
 
+<?php if ($paymentInstalled): ?>
+<!-- ── Complete Cash Earnings History ────────────────────── -->
+<div id="earnings-history" role="tabpanel" data-tab-group="worker-reports" hidden class="table-wrapper" style="margin-bottom:1.5rem;scroll-margin-top:20px;">
+  <div class="table-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.75rem;">
+    <h3 style="display:flex;align-items:center;gap:6px;margin:0;"><?= svgIcon('money', 20) ?> Cash Earnings History <span class="badge badge-neutral"><?= $earningsTotalCount ?></span></h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap;">
+      <?php foreach ([
+        'all' => 'All',
+        'confirmed' => 'Mutually Acknowledged',
+        'pending_customer' => 'Awaiting Customer',
+        'not_received' => 'Not Yet Received',
+        'disputed' => 'Disputed',
+      ] as $fKey => $fLabel): ?>
+      <a href="?<?= e(http_build_query(['page' => $page, 'payment_status' => $fKey])) ?>#earnings-history"
+         class="btn btn-sm <?= $earningsStatusFilter === $fKey ? 'btn-primary' : 'btn-ghost' ?>">
+        <?= e($fLabel) ?>
+      </a>
+      <?php endforeach; ?>
+    </div>
+  </div>
+  <?php if (empty($earningsHistoryRows)): ?>
+  <div class="empty-state" style="padding:2.5rem">
+    <div class="icon"><?= svgIcon('money', 40) ?></div>
+    <h3>No cash payment records found</h3>
+    <p>Record cash received on any completed booking above. Confirmed payments appear in your earnings history.</p>
+  </div>
+  <?php else: ?>
+  <table class="table-adaptive-cards worker-reports-table">
+    <thead>
+      <tr>
+        <th>Booking</th>
+        <th>Service</th>
+        <th>Customer</th>
+        <th>Estimated / Agreed price</th>
+        <th>Cash Amount</th>
+        <th>Status</th>
+        <th>Recorded / Confirmed</th>
+        <th>Actions</th>
+      </tr>
+    </thead>
+    <tbody>
+      <?php foreach ($earningsHistoryRows as $er):
+        $erBooking = [
+          'id' => (int)$er['booking_id'],
+          'status' => 'completed',
+          'service_name' => $er['service_name'],
+          'customer_name' => $er['customer_name'],
+          'estimated_labor_cost' => $er['estimated_labor_cost'],
+        ];
+      ?>
+      <tr>
+        <td data-label="Booking">#<?= (int)$er['booking_id'] ?></td>
+        <td data-label="Service">
+          <div style="display:flex;align-items:center;gap:.5rem">
+            <span><?= getCategoryIconSvg($er['service_icon'] ?? $er['service_name'], 18) ?></span>
+            <span style="font-weight:600"><?= e($er['service_name']) ?></span>
+          </div>
+        </td>
+        <td data-label="Customer"><?= e($er['customer_name']) ?></td>
+        <td data-label="Estimated price" class="payment-money">
+          <?= $er['estimated_labor_cost'] !== null ? 'Est. ₱' . number_format((float)$er['estimated_labor_cost'], 2) : '—' ?>
+        </td>
+        <td data-label="Cash Amount" class="payment-money" style="font-weight:700;">
+          <?php if ($er['status'] === 'confirmed' && $er['confirmed_amount'] !== null): ?>
+            ₱<?= number_format((float)$er['confirmed_amount'], 2) ?>
+          <?php elseif ($er['reported_amount'] !== null): ?>
+            ₱<?= number_format((float)$er['reported_amount'], 2) ?>
+          <?php else: ?>
+            <span style="color:var(--text-muted);font-weight:500;">Not received</span>
+          <?php endif; ?>
+        </td>
+        <td data-label="Status">
+          <?= paymentStatusBadge($er['status']) ?>
+          <?php if ($er['status'] === 'disputed' && !empty($er['complaint_id'])): ?>
+            <div style="font-size:.75rem;color:var(--text-muted);margin-top:.2rem;">Dispute #<?= (int)$er['complaint_id'] ?> (<?= e(ucwords(str_replace('_', ' ', (string)($er['complaint_status'] ?? 'open')))) ?>)</div>
+          <?php endif; ?>
+        </td>
+        <td data-label="Recorded / Confirmed" style="font-size:.82rem;color:var(--text-muted);">
+          <div>Submitted <?= e(date('M d, Y g:i A', strtotime((string)$er['worker_submitted_at']))) ?></div>
+          <?php if (!empty($er['customer_responded_at'])): ?>
+            <div>Customer responded <?= e(date('M d, Y g:i A', strtotime((string)$er['customer_responded_at']))) ?></div>
+          <?php endif; ?>
+        </td>
+        <td data-label="Actions">
+          <?php
+            $erLabel = in_array($er['status'], ['confirmed', 'disputed'], true) ? 'View Record' : 'Update Cash';
+            renderWorkerPaymentModal($pdo, $erBooking, $er, '/worker/reports.php?' . http_build_query(['page' => $page, 'epage' => $earningsPage, 'payment_status' => $earningsStatusFilter]) . '#earnings-history', $erLabel, 'btn btn-sm btn-outline');
+          ?>
+        </td>
+      </tr>
+      <?php endforeach; ?>
+    </tbody>
+  </table>
+  <?php if ($earningsTotalPages > 1): ?>
+  <div style="display:flex;gap:.5rem;justify-content:center;padding:1rem;">
+    <?php for ($ei = 1; $ei <= $earningsTotalPages; $ei++): ?>
+    <a href="?<?= e(http_build_query(['page' => $page, 'epage' => $ei, 'payment_status' => $earningsStatusFilter])) ?>#earnings-history"
+       class="btn btn-sm <?= $ei === $earningsPage ? 'btn-primary' : 'btn-ghost' ?>"><?= $ei ?></a>
+    <?php endfor; ?>
+  </div>
+  <?php endif; ?>
+  <?php endif; ?>
+</div>
+<?php endif; ?>
+
 <!-- ── Customer Reviews & Feedback ─────────────────────────── -->
-<div class="card" id="reviews" style="scroll-margin-top:20px;">
+<div class="card" id="reviews" role="tabpanel" data-tab-group="worker-reports" hidden style="scroll-margin-top:20px;">
   <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:1rem;margin-bottom:1.25rem;">
     <h3 style="margin:0;display:flex;align-items:center;gap:8px;">
       <?= svgIcon('message', 20) ?> Customer Reviews & Feedback
       <span class="badge badge-neutral"><?= count($reviews) ?></span>
     </h3>
-    <span style="font-size:.85rem;color:var(--text-muted);">
-      Overall Rating: <strong style="color:var(--color-warning);"><?= number_format($wp['avg_rating'] ?? 0, 1) ?> ★</strong>
+    <span style="font-size:.875rem;color:var(--text-muted);">
+      Overall Rating: <strong style="color:var(--color-warning);"><?= number_format($liveAvgRating, 1) ?> ★</strong>
     </span>
   </div>
 
@@ -384,56 +615,56 @@ include __DIR__ . '/../includes/header.php';
     <p style="color:var(--text-muted);margin:0;">Complete jobs to start receiving customer feedback.</p>
   </div>
   <?php else: ?>
-  <div style="display:flex;flex-direction:column;gap:1.25rem;">
+  <div class="worker-reviews-list">
     <?php foreach ($reviews as $r): ?>
-    <div class="card" style="padding:1.25rem;background:var(--bg-secondary);border:1px solid var(--border);border-radius:var(--radius-md);">
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:1rem;flex-wrap:wrap;">
-        <div style="display:flex;align-items:center;gap:.75rem;">
-          <div style="width:40px;height:40px;border-radius:50%;background:var(--gradient-primary);display:flex;align-items:center;justify-content:center;font-weight:700;color:#fff;font-size:1rem;flex-shrink:0;">
+    <div class="worker-review-item">
+      <div class="worker-review-header">
+        <div class="worker-review-customer">
+          <div class="worker-review-avatar">
             <?= strtoupper(substr($r['customer_name'] ?? 'C', 0, 1)) ?>
           </div>
           <div>
-            <div style="font-weight:700;font-size:.95rem;"><?= e($r['customer_name']) ?></div>
+            <div style="font-weight:700;font-size:.95rem;color:var(--text-primary);"><?= e($r['customer_name']) ?></div>
             <div style="font-size:.75rem;color:var(--text-muted);display:flex;align-items:center;gap:4px;margin-top:2px;">
               <?= getCategoryIconSvg($r['cat_icon'] ?? $r['cat_name'], 14) ?> <?= e($r['cat_name']) ?> · <?= date('M d, Y', strtotime($r['created_at'])) ?>
             </div>
           </div>
         </div>
 
-        <div style="display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;">
+        <div class="worker-review-meta">
           <span style="display:inline-flex;align-items:center;">
             <?= renderStarRating((int)$r['rating'], 5, 15) ?>
           </span>
-          <button type="button" class="btn btn-sm btn-ghost report-review" data-review-id="<?= (int)$r['id'] ?>" style="color:var(--text-muted);" title="Report abusive review to admin">
+          <button type="button" class="btn btn-sm btn-ghost report-review" data-review-id="<?= (int)$r['id'] ?>" style="color:var(--text-muted);padding:2px 8px;" title="Report abusive review to admin">
             Report
           </button>
         </div>
       </div>
 
       <!-- Sub-ratings -->
-      <div style="display:flex;flex-wrap:wrap;gap:1.25rem;margin-top:0.85rem;padding:0.6rem 0.85rem;background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius-sm);font-size:.8rem;color:var(--text-secondary);">
-        <div style="display:flex;align-items:center;gap:4px;">
-          <strong>Punctuality:</strong>
+      <div class="worker-subratings-strip">
+        <div class="worker-subrating-pill">
+          <strong style="color:var(--text-primary);">Punctuality:</strong>
           <?= !empty($r['punctuality_rating']) ? renderStarRating((int)$r['punctuality_rating'], 5, 12) . ' (' . (int)$r['punctuality_rating'] . '/5)' : '—' ?>
         </div>
-        <div style="display:flex;align-items:center;gap:4px;">
-          <strong>Quality:</strong>
+        <div class="worker-subrating-pill">
+          <strong style="color:var(--text-primary);">Quality:</strong>
           <?= !empty($r['quality_rating']) ? renderStarRating((int)$r['quality_rating'], 5, 12) . ' (' . (int)$r['quality_rating'] . '/5)' : '—' ?>
         </div>
-        <div style="display:flex;align-items:center;gap:4px;">
-          <strong>Communication:</strong>
+        <div class="worker-subrating-pill">
+          <strong style="color:var(--text-primary);">Communication:</strong>
           <?= !empty($r['communication_rating']) ? renderStarRating((int)$r['communication_rating'], 5, 12) . ' (' . (int)$r['communication_rating'] . '/5)' : '—' ?>
         </div>
       </div>
 
       <!-- Written comment -->
-      <div style="margin-top:0.85rem;">
+      <div class="worker-review-comment">
         <?php if (!empty($r['comment'])): ?>
-          <p style="font-size:.9rem;color:var(--text-secondary);margin:0;line-height:1.6;font-style:italic;">
+          <p style="margin:0;line-height:1.6;font-style:italic;color:var(--text-secondary);">
             "<?= e($r['comment']) ?>"
           </p>
         <?php else: ?>
-          <p style="font-size:.85rem;color:var(--text-muted);margin:0;font-style:italic;">
+          <p style="font-size:.875rem;color:var(--text-muted);margin:0;font-style:italic;">
             No written review.
           </p>
         <?php endif; ?>
@@ -441,17 +672,17 @@ include __DIR__ . '/../includes/header.php';
 
       <!-- Worker Reply or Reply Form -->
       <?php if (!empty($r['worker_reply'])): ?>
-        <div style="margin-top:1rem;padding:.85rem 1rem;border-left:3px solid var(--color-primary);background:rgba(234,88,12,.05);border-radius:0 var(--radius-md) var(--radius-md) 0;">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:.35rem;">
-            <div style="font-size:.75rem;font-weight:700;color:var(--color-primary);">Your Response</div>
+        <div class="worker-reply-bubble">
+          <div class="worker-reply-header">
+            <div class="worker-reply-author">Your Response</div>
             <?php if (!empty($r['worker_replied_at'])): ?>
-              <span style="font-size:.7rem;color:var(--text-muted);"><?= date('M d, Y', strtotime($r['worker_replied_at'])) ?></span>
+              <span class="worker-reply-date"><?= date('M d, Y', strtotime($r['worker_replied_at'])) ?></span>
             <?php endif; ?>
           </div>
-          <div style="font-size:.85rem;line-height:1.6;color:var(--text-secondary);"><?= e($r['worker_reply']) ?></div>
+          <div class="worker-reply-text"><?= e($r['worker_reply']) ?></div>
         </div>
       <?php else: ?>
-        <div style="margin-top:1rem;padding-top:0.85rem;border-top:1px dashed var(--border);">
+        <div class="worker-reply-form-wrap">
           <details style="font-size:.875rem;">
             <summary style="cursor:pointer;color:var(--color-primary);font-weight:600;display:inline-flex;align-items:center;gap:4px;">
               <?= svgIcon('message', 14) ?> Reply to this review
@@ -460,7 +691,7 @@ include __DIR__ . '/../includes/header.php';
               <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
               <input type="hidden" name="action" value="reply_review">
               <input type="hidden" name="review_id" value="<?= (int)$r['id'] ?>">
-              <textarea name="worker_reply" class="form-control" rows="2" placeholder="Write a professional, public response…" required maxlength="2000" style="font-size:.875rem;"></textarea>
+              <textarea name="worker_reply" class="form-control" rows="3" placeholder="Write a professional, public response…" required maxlength="2000" style="font-size:.875rem;"></textarea>
               <div style="margin-top:.5rem;display:flex;justify-content:flex-end;">
                 <button type="submit" class="btn btn-primary btn-sm">Post Reply</button>
               </div>
@@ -474,88 +705,9 @@ include __DIR__ . '/../includes/header.php';
   <?php endif; ?>
 </div>
 
-<script>
-  document.querySelectorAll('.report-review').forEach((button) => {
-    button.addEventListener('click', async () => {
-      const result = await SwalDark.fire({
-        title: 'Report review',
-        input: 'textarea',
-        inputLabel: 'Reason for report',
-        inputPlaceholder: 'Describe why this review is unfair or abusive…',
-        inputAttributes: { maxlength: 255 },
-        showCancelButton: true,
-        confirmButtonText: 'Submit report',
-        cancelButtonText: 'Cancel',
-        inputValidator: (value) => !value || !value.trim() ? 'Please enter a brief reason.' : null,
-      });
-
-      if (!result.isConfirmed) return;
-
-      const formData = new FormData();
-      formData.append('csrf_token', '<?= csrf() ?>');
-      formData.append('action', 'report_review');
-      formData.append('review_id', button.dataset.reviewId);
-      formData.append('reason', result.value.trim());
-
-      fetch(window.location.href, {
-        method: 'POST',
-        body: formData,
-      }).then(async (res) => {
-        if (res.ok) {
-          button.disabled = true;
-          button.textContent = 'Reported';
-          SwalDark.fire({ icon: 'success', title: 'Report submitted', text: 'Thanks for flagging this review. Our team will review it.' });
-        } else {
-          SwalDark.fire({ icon: 'error', title: 'Could not submit report', text: 'Please try again.' });
-        }
-      }).catch(() => {
-        SwalDark.fire({ icon: 'error', title: 'Could not submit report', text: 'Please try again.' });
-      });
-    });
-  });
-</script>
-
-<?php if (!empty($monthlyJobs)): ?>
-<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-<script>
-const isLightMode = document.documentElement.getAttribute('data-theme') === 'light';
-Chart.defaults.color = isLightMode ? '#475569' : '#8B949E';
-Chart.defaults.font.family = 'Inter, sans-serif';
-const ctx = document.getElementById('jobsChart').getContext('2d');
-const grad = ctx.createLinearGradient(0, 0, 0, 220);
-grad.addColorStop(0, 'rgba(16,185,129,.45)');
-grad.addColorStop(1, 'rgba(16,185,129,0)');
-new Chart(ctx, {
-  type: 'bar',
-  data: {
-    labels: <?= json_encode(array_column($monthlyJobs, 'label')) ?>,
-    datasets: [{
-      label: 'Completed Jobs',
-      data: <?= json_encode(array_map(fn($r) => (int)$r['jobs'], $monthlyJobs)) ?>,
-      backgroundColor: 'rgba(16,185,129,.7)',
-      borderRadius: 6,
-      borderSkipped: false,
-    }]
-  },
-  options: {
-    responsive: true, maintainAspectRatio: false,
-    plugins: {
-      legend: { display: false },
-      tooltip: {
-        backgroundColor: isLightMode ? '#FFFFFF' : '#161B27',
-        titleColor: isLightMode ? '#0F172A' : '#F1F5F9',
-        bodyColor: isLightMode ? '#334155' : '#CBD5E1',
-        borderColor: isLightMode ? '#E2E8F0' : 'rgba(255,255,255,.1)',
-        borderWidth: 1
-      }
-    },
-    scales: {
-      x: { grid: { display: false }, ticks: { color: isLightMode ? '#64748B' : '#8B949E' } },
-      y: { grid: { color: isLightMode ? 'rgba(0,0,0,.06)' : 'rgba(255,255,255,.05)' }, beginAtZero: true, ticks: { stepSize: 1, color: isLightMode ? '#64748B' : '#8B949E' } }
-    }
-  }
-});
-</script>
-<?php endif; ?>
+<script type="application/json" id="workerReportChartData"><?= json_encode([
+  'labels' => array_column($monthlyJobs, 'label'),
+  'jobs' => array_map(fn($r) => (int)$r['jobs'], $monthlyJobs),
+], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?></script>
 
 <?php include __DIR__ . '/../includes/footer.php'; ?>

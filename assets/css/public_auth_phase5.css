@@ -1,0 +1,178 @@
+/* Phase 5 public and authentication composition. Shared brand tokens live in stitch_foundation.css. */
+.landing-page .hero { min-height: auto; padding: clamp(7rem, 9vw, 9rem) 0 clamp(3rem, 5vw, 5rem); }
+.landing-page .hero-bg, .landing-page .hero-orb { display: none; }
+.landing-page .hero-layout { gap: clamp(2rem, 4vw, 4rem); align-items:start; }
+.landing-page .hero-content { max-width: 38rem; }
+.landing-page .hero h1 { font-size: clamp(2.55rem, 4.4vw, 4.25rem); line-height: 1.05; }
+.landing-page .hero-sub { margin-bottom: 1.5rem; }
+.landing-page .section { padding-block: clamp(3rem, 5vw, 5rem); }
+.landing-page .category-card, .landing-page .worker-explore-card, .landing-page .step-card { border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-card); box-shadow: none; }
+.landing-page .category-card { min-height: 10rem; }
+.landing-page .category-icon { display: inline-flex; align-items: center; justify-content: center; width: 3rem; height: 3rem; border-radius: 50%; background: var(--color-primary-subtle); color: var(--color-primary-text); font-size: 1.5rem; }
+.landing-page .category-icon svg { width: 1.5rem; height: 1.5rem; }
+.landing-page .worker-explore-card { min-width: 0; }
+.landing-page .worker-explore-card .worker-card-actions { flex-wrap: wrap; }
+.landing-page .worker-card-footer { gap: 1rem; flex-wrap: wrap; }
+.landing-page .landing-starting-prices { display:flex; flex-wrap:wrap; align-items:center; gap:.45rem .75rem; margin:-.35rem 0 1rem; color:var(--text-secondary); font-size:.78rem; }
+.landing-page .landing-starting-prices span { font-weight:600; }
+.landing-page .landing-starting-prices small { width:100%; color:var(--text-muted); }
+.landing-page .landing-feature-list { display:grid; gap:.75rem; align-content:start; }
+.landing-page .landing-feature-list p { margin:0; padding:.75rem 0; border-bottom:1px solid var(--border); color:var(--text-secondary); font-size:.875rem; line-height:1.55; }
+.landing-page .landing-feature-list strong { color:var(--text-primary); }
+.landing-page .step-card .step-num { background: var(--color-primary); box-shadow: none; }
+.landing-page :is(.feature-item, .cta-content) { border: 1px solid var(--border); border-radius: var(--radius-lg); }
+.landing-page .cta-content { background: var(--color-primary-subtle); padding: clamp(2rem, 5vw, 4rem); }
+.landing-page .worker-card-empty { grid-column: 1 / -1; padding: 2.5rem; background: var(--bg-card); border: 1px dashed var(--border-accent); border-radius: var(--radius-lg); }
+.landing-page .hero-visual { display:flex !important; flex-direction:column; align-items:center; justify-content:center; min-width:0; margin:0; background:transparent; border:0; box-shadow:none; }
+.landing-page .hero-platform-illustration { display:block; width:min(100%, 36rem); height:auto; object-fit:contain; }
+.landing-page .hero-content .hero-stats { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); max-width:32rem; margin:1.15rem 0; padding:.75rem 0; border-block:1px solid var(--border); }
+.landing-page .hero-content .stat-item { min-width:0; padding:0 1rem; }
+.landing-page .hero-content .stat-item:first-child { padding-left:0; }
+.landing-page .hero-content .stat-item + .stat-item { border-left:1px solid var(--border); }
+.landing-page .hero-content .stat-num { font-size:1.45rem; line-height:1.1; font-variant-numeric:tabular-nums; }
+.landing-page .hero-content .stat-label { display:block; font-size:.78rem; }
+.landing-page .hero-highlights { display:flex; justify-content:space-between; flex-wrap:wrap; gap:.75rem 1rem; width:100%; margin:1rem 0 0; padding:1rem 0 0; border-top:1px solid var(--border); list-style:none; color:var(--text-primary); }
+.landing-page .hero-highlights li { display:inline-flex; align-items:center; gap:.6rem; font-size:.95rem; font-weight:600; }
+.landing-page .hero-highlights svg { color:var(--color-primary-text); }
+.landing-page .landing-trust-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:1rem; }
+.landing-page .landing-trust-layout { display:block; }
+.landing-page .landing-trust-layout > div:first-child h2 { margin:0 0 1.25rem !important; }
+.landing-page .landing-trust-grid .feature-item { display:flex; align-items:flex-start; gap:.85rem; padding:1rem; min-width:0; }
+.landing-page .landing-trust-grid .feature-item h3 { margin:0 0 .35rem; font-size:1rem; }
+.landing-page .landing-trust-grid .feature-item p { margin:0; color:var(--text-secondary); font-size:.875rem; line-height:1.5; }
+.landing-page .landing-trust-grid .feature-item.is-primary { background:var(--bg-card); }
+.landing-page .worker-card-empty { display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:1rem; padding:1.25rem; }
+.landing-page .worker-card-empty p { margin:0; }
+
+/* Stitch's centered split shell, with the original FixItPro brand and slate surfaces. */
+.auth-entry { width: min(1024px, calc(100% - 3rem)); min-height: 0; margin: clamp(2rem, 6vh, 5rem) auto; grid-template-columns: minmax(0, .83fr) minmax(0, 1.17fr); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; box-shadow: var(--shadow-lg); background: var(--bg-card); }
+body:has(.auth-entry, .auth-secondary, .otp-wrapper) :is(.auth-entry, .auth-secondary, .otp-wrapper) { margin-top: calc(64px + clamp(2rem, 6vh, 5rem)); }
+body:has(.auth-entry, .auth-secondary, .otp-wrapper) .site-footer .footer-container { display: flex; justify-content: center; padding: .6rem 1rem; }
+body:has(.auth-entry, .auth-secondary, .otp-wrapper) .site-footer :is(.footer-brand, .footer-col:not(:last-child)) { display: none; }
+body:has(.auth-entry, .auth-secondary, .otp-wrapper) .site-footer .footer-col h4 { display: none; }
+body:has(.auth-entry, .auth-secondary, .otp-wrapper) .site-footer .footer-col ul { flex-direction: row; gap: 1rem; }
+body:has(.auth-entry, .auth-secondary, .otp-wrapper) .site-footer .footer-bottom { padding: .5rem 1rem; }
+.auth-entry .auth-panel-brand { justify-content: flex-start; padding: clamp(2rem, 4vw, 3rem); border: 0; background: var(--color-primary-hover); }
+.auth-entry .auth-panel-brand::before, .auth-entry .auth-panel-brand::after { display: none; }
+.auth-entry .auth-panel-brand .brand-logo { height: 4rem; margin-bottom: 2rem; filter: brightness(0) invert(1); }
+.auth-entry .auth-panel-brand h2 { font-family: var(--font-display); font-size: clamp(1.8rem, 2.8vw, 2.45rem); line-height: 1.12; }
+.auth-entry .auth-panel-brand .brand-sub { margin-bottom: 2rem; }
+.auth-entry .auth-panel-form { padding: clamp(1.5rem, 3vw, 3rem); align-items: flex-start; overflow: visible; background: var(--bg-card); }
+.auth-entry .auth-form-inner { max-width: none; padding: 0; border: 0; border-radius: 0; box-shadow: none; }
+.auth-entry .auth-header h1 { font-family: var(--font-display); font-size: clamp(1.5rem, 2.3vw, 1.9rem); }
+.auth-entry .form-control { border-radius: var(--radius-md); min-height: 44px; }
+.auth-entry .btn-google { border-radius: 9999px; min-height: 44px; }
+.auth-entry .role-select-card { text-align: left; align-items: flex-start; background: var(--bg-card); }
+.auth-entry .role-select-card.active { background: var(--color-primary-subtle); }
+.auth-entry .role-select-card:focus-within, .auth-entry .form-control:focus-visible { outline: 3px solid var(--color-primary-subtle); outline-offset: 2px; }
+.auth-entry .auth-feature-icon { background: rgba(15, 23, 42, .18); }
+.auth-entry .auth-feature-text { font-size: .92rem; }
+.auth-entry .auth-terms-group, .auth-entry #customerDeclarationsGroup { padding: .75rem 1rem; background: var(--color-primary-subtle); border: 1px solid var(--border-accent); border-radius: var(--radius-md); }
+.auth-entry #customerDeclarationsGroup label { display: flex; align-items: flex-start; gap: .5rem; margin: .45rem 0; font-size: .85rem; }
+.auth-entry #customerDeclarationsGroup input { flex: none; width: 1.1rem; height: 1.1rem; margin-top: .1rem; }
+.auth-entry .auth-terms-group { margin-top: .75rem; }
+.auth-entry .auth-panel-form { align-items:center; justify-content:center; }
+.auth-entry .auth-form-inner { width:min(100%, 23rem); margin-inline:auto; }
+.auth-entry:has(#loginForm) { width:min(880px, calc(100% - 3rem)); grid-template-columns:minmax(0, .92fr) minmax(0, 1.08fr); }
+.auth-entry:has(#registerForm) { width:min(1120px, calc(100% - 3rem)); }
+.auth-entry:has(#registerForm) .auth-form-inner { width:min(100%, 42rem); }
+.auth-entry :is(#loginForm, #registerForm) .form-group { margin-bottom:1rem; }
+.auth-entry :is(#loginForm, #registerForm) :is(.form-control, .btn, .btn-google) { min-height:44px; }
+.auth-entry .auth-header { margin-bottom:1.25rem; }
+.auth-entry .auth-header p { color:var(--text-secondary); line-height:1.5; }
+.auth-entry .role-cards-grid { gap:.75rem; margin-bottom:1.1rem; }
+.auth-entry .role-select-card { min-height:6rem; border:1px solid var(--border); border-radius:var(--radius-md); transition:border-color .16s ease, background-color .16s ease; }
+.auth-entry .role-select-card.active { border-color:var(--color-primary); background:var(--color-primary-subtle); }
+.auth-entry .role-select-card:focus-within, .auth-entry .form-control:focus-visible { outline:2px solid var(--color-primary-text); outline-offset:2px; }
+.auth-entry .password-toggle-btn { min-width:44px; min-height:44px; }
+.auth-entry .btn-google { width:100%; justify-content:center; }
+.auth-entry .auth-switch { margin-top:1.25rem; line-height:1.5; }
+
+.auth-secondary { width: min(960px, calc(100% - 3rem)); min-height: 0; margin: clamp(2rem, 6vh, 5rem) auto; display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; box-shadow: var(--shadow-lg); background: var(--bg-card); }
+.auth-secondary-brand { padding: clamp(2rem, 4vw, 3rem); background: var(--color-primary-hover); color: #fff; }
+.auth-secondary-brand h2, .auth-secondary-brand p { color: #fff; }
+.auth-secondary-brand h2 { font-size: clamp(1.9rem, 3vw, 2.5rem); line-height: 1.12; }
+.auth-secondary-brand p { line-height: 1.6; }
+.auth-secondary-brand .brand-logo { width: auto; height: 4rem; filter: brightness(0) invert(1); margin-bottom: 2rem; }
+.auth-secondary-body { min-width: 0; padding: clamp(1.5rem, 4vw, 3rem); }
+.auth-secondary-body h1 { font-size: clamp(1.55rem, 2.5vw, 2rem); }
+.auth-secondary-body .card { box-shadow: none; border: 0; padding: 0; background: transparent; }
+.auth-secondary-body .auth-intro { margin-bottom: 1.5rem; }
+.auth-secondary-body .form-control { border-radius: var(--radius-md); min-height: 44px; }
+.auth-secondary-body .auth-password-field { position: relative; }
+.auth-secondary-body .auth-password-field .form-control { padding-right: 3.5rem; }
+.auth-secondary-body .password-toggle-btn { right: .25rem; }
+.auth-secondary-body .auth-back-link { display: inline-flex; margin-top: 1.25rem; }
+
+.otp-wrapper { width: min(960px, calc(100% - 3rem)); min-height: 0; margin: clamp(2rem, 6vh, 5rem) auto; padding: 0; display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; box-shadow: var(--shadow-lg); background: var(--bg-card); }
+body .otp-wrapper { min-height: 0; display: grid; align-items: stretch; justify-content: stretch; padding: 0; }
+.otp-wrapper .hero-bg { display: none; }
+.otp-brand { padding: clamp(2rem, 4vw, 3rem); background: var(--color-primary-hover); color: #fff; }
+.otp-brand h2, .otp-brand p { color: #fff; }
+.otp-brand h2 { font-size: clamp(1.9rem, 3vw, 2.5rem); line-height: 1.12; }
+.otp-brand .brand-logo { height: 4rem; width: auto; filter: brightness(0) invert(1); margin-bottom: 2rem; }
+.otp-wrapper .otp-container { max-width: none; padding: clamp(1.5rem, 4vw, 3rem); }
+.otp-container > .text-center:first-child { text-align: left; }
+.otp-container > .text-center:first-child > .nav-logo { display: none !important; }
+.otp-container > .text-center:first-child .text-center { text-align: left; }
+.otp-container .card { border: 0; padding: 0; box-shadow: none; background: transparent; }
+.otp-container .otp-input-label { text-align: left; color: var(--text-primary); text-transform: none; letter-spacing: 0; }
+.otp-container .otp-box { border-radius: var(--radius-md); background: var(--bg-card); font-family: var(--font-mono); }
+.otp-container .otp-box:focus { box-shadow: var(--focus-ring); transform: none; }
+.otp-container .otp-box.filled { border-color: var(--color-primary); background: var(--color-primary-subtle); }
+.otp-container .mode-badge { color: var(--color-primary-text); background: var(--color-primary-subtle); border-color: var(--border-accent); }
+
+.legal-page { padding: clamp(2rem, 5vw, 4rem) 0; }
+.legal-page { padding-top: calc(64px + clamp(2rem, 5vw, 4rem)); }
+.legal-page .legal-inner { width: min(820px, calc(100% - 2rem)); margin-inline: auto; padding: clamp(1.5rem, 4vw, 3rem); background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-lg); }
+.legal-page h1 { margin-bottom: 1rem; }
+.legal-page h2 { margin: 2rem 0 .75rem; padding-top: 1.25rem; border-top: 1px solid var(--border); font-size: 1.25rem; }
+.legal-page p, .legal-page li { line-height: 1.7; }
+.legal-page li + li { margin-top: .6rem; }
+.legal-page code { overflow-wrap: anywhere; }
+
+@media (max-width: 900px) {
+  .auth-entry:has(#registerForm) { width:min(700px, calc(100% - 2rem)); }
+  .landing-page .landing-trust-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .auth-entry, .auth-secondary, .otp-wrapper { grid-template-columns: 1fr; }
+  .auth-entry .auth-panel-brand, .auth-secondary-brand, .otp-brand { display: none; }
+  .auth-entry { width: min(600px, calc(100% - 2rem)); }
+  .auth-secondary, .otp-wrapper { width: min(600px, calc(100% - 2rem)); }
+}
+@media (max-width: 600px) {
+  .landing-page .landing-trust-grid { grid-template-columns:1fr; }
+  .landing-page .hero-highlights { gap:.5rem .9rem; }
+  .landing-page .hero-highlights li { font-size:.8rem; }
+  .landing-page .hero { padding: 5rem 0 1.75rem !important; }
+  .landing-page .hero h1 { font-size: clamp(2.35rem, 10vw, 3.1rem); }
+  .landing-page .hero-content .hero-stats { gap:0; }
+  .landing-page .hero-content .stat-item { flex:initial; padding-inline:.55rem; }
+  .landing-page .hero-content .stat-num { font-size:1.2rem; }
+  .landing-page .hero-highlights { justify-content:flex-start; }
+  .landing-page .category-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
+  .landing-page .category-card { min-height: 0; padding: .85rem .65rem; }
+  .landing-page .category-card p { font-size: .75rem; line-height:1.35; }
+  .landing-page .section { padding-block: 2rem; }
+  .landing-page .steps-grid { gap:.75rem; }
+  .landing-page .step-card { display:grid; grid-template-columns:2.5rem minmax(0,1fr); align-items:start; gap:.15rem .8rem; min-height:0; padding:1rem; text-align:left; }
+  .landing-page .step-card .step-num { grid-row:1 / span 2; width:2.5rem; height:2.5rem; margin:0; }
+  .landing-page .step-card :is(h3,p) { margin:0; }
+  .landing-page .step-card .step-arrow { display:none; }
+  .landing-page .hero-visual { margin-top:-.5rem; }
+  .landing-page .hero-platform-illustration { width:min(100%, 21rem); }
+  .auth-entry, .auth-secondary, .otp-wrapper { width: 100%; margin: 0; border: 0; border-radius: 0; box-shadow: none; }
+  body:has(.auth-entry, .auth-secondary, .otp-wrapper) :is(.auth-entry, .auth-secondary, .otp-wrapper) { margin-top: 64px; }
+  .auth-entry .auth-panel-form, .auth-secondary-body, .otp-container { padding: 1.5rem 1rem 2.5rem; }
+  .auth-entry .role-cards-grid { grid-template-columns: 1fr; gap: .65rem; }
+  .auth-entry .role-select-card { padding: .85rem 1rem; }
+  .auth-entry .role-select-card .role-desc { font-size: .8rem; display: block; }
+  .auth-entry .mobile-auth-header { display:none; }
+  .auth-entry #roleSelectorGrid .role-select-card { min-height:4.5rem; }
+  .auth-entry :is(#loginForm, #registerForm) .form-group { margin-bottom:.75rem; }
+  .auth-entry .auth-header { margin-bottom:1rem; }
+  .auth-entry .role-select-card { min-height:5rem; }
+  .auth-entry .auth-switch { margin-top:1rem; }
+  .otp-container .otp-boxes { gap: .35rem; }
+  .otp-container .otp-box { height: 3.4rem; font-size: 1.3rem; }
+  .otp-wrapper .otp-container { padding: 1.5rem 1rem 2.5rem; }
+}

@@ -21,18 +21,27 @@ $sidebarHtml = ob_get_clean();
 
 // Check that standalone "Reviews" is not in the sidebar for admin
 assert(strpos($sidebarHtml, "nav-label\">Reviews</span>") === false, "Standalone 'Reviews' must not be in sidebar");
-// Check that "Complaints & Disputes" is in the sidebar
-assert(strpos($sidebarHtml, "Complaints & Disputes") !== false, "'Complaints & Disputes' must be in sidebar");
+// The current shell groups all operational review queues under one navigation item.
+assert(strpos($sidebarHtml, "Review Queue") !== false, "Review Queue must be in the sidebar");
 // Check active state
 assert(strpos($sidebarHtml, "class=\"nav-item active\"><span class=\"nav-icon\">") !== false, "Active nav item must exist for complaints.php");
-echo "PASS: Sidebar correctly displays 'Complaints & Disputes' without standalone 'Reviews'.\n";
+echo "PASS: Sidebar correctly groups moderation routes under Review Queue.\n";
 
-echo "=== TEST 2: admin/reviews.php Backwards Compatibility Redirect ===\n";
-// Temporarily override headers or check code
+$_SERVER['PHP_SELF'] = (parse_url(BASE_URL, PHP_URL_PATH) ?: '') . '/admin/reviews.php';
+ob_start();
+include __DIR__ . '/../includes/sidebar.php';
+$reviewsSidebarHtml = ob_get_clean();
+assert(strpos($reviewsSidebarHtml, "class=\"nav-item active\"><span class=\"nav-icon\">") !== false, "Review Queue must be active on reviews.php");
+$sectionNavCode = file_get_contents(__DIR__ . '/../includes/admin_section_nav.php');
+assert(strpos($sectionNavCode, "'/admin/reviews.php'") !== false, "Moderation section navigation must link to the new review page");
+
+echo "=== TEST 2: admin/reviews.php Moderation Interface ===\n";
 $reviewsCode = file_get_contents(__DIR__ . '/../admin/reviews.php');
-assert(strpos($reviewsCode, "redirect('/admin/complaints.php?'") !== false, "reviews.php must redirect to complaints.php");
-assert(strpos($reviewsCode, "\$params['tab'] = 'reports'") !== false, "reviews.php must default to tab=reports");
-echo "PASS: reviews.php redirects cleanly to complaints.php?tab=reports.\n";
+assert(strpos($reviewsCode, 'Review Moderation') !== false, "reviews.php must render standalone moderation");
+assert(strpos($reviewsCode, "value=\"hide\"") !== false, "reviews.php must provide a hide action");
+assert(strpos($reviewsCode, "value=\"restore\"") !== false, "reviews.php must provide a restore action");
+assert(strpos($reviewsCode, 'recalculateWorkerAvgRating') !== false, "review moderation must recalculate worker ratings");
+echo "PASS: reviews.php provides visibility moderation and rating recalculation.\n";
 
 echo "=== TEST 3: admin/complaints.php Tab 1 (complaints) ===\n";
 $_GET = ['tab' => 'complaints'];
@@ -71,7 +80,7 @@ $testRev = $pdo->query("SELECT id, rating, is_hidden, worker_id FROM reviews WHE
 if ($testRev) {
     $revId = (int)$testRev['id'];
     $wId = (int)$testRev['worker_id'];
-    
+
     // Run in isolated php execution
     $phpExe = 'C:\\xampp\\php\\php.exe';
     $cmd = "\"$phpExe\" -r \"" .
@@ -84,12 +93,12 @@ if ($testRev) {
         "ob_start(); " .
         "include 'admin/complaints.php'; " .
         "\"";
-    
+
     shell_exec($cmd);
-    
+
     $afterHidden = (int)$pdo->query("SELECT is_hidden FROM reviews WHERE id = $revId")->fetchColumn();
     assert($afterHidden !== (int)$testRev['is_hidden'], "Review hidden status must toggle");
-    
+
     // Toggle back to restore original state
     $cmdRestore = "\"$phpExe\" -r \"" .
         "require 'tests/test_guard.php'; " .
@@ -102,7 +111,7 @@ if ($testRev) {
         "include 'admin/complaints.php'; " .
         "\"";
     shell_exec($cmdRestore);
-    
+
     $restoredHidden = (int)$pdo->query("SELECT is_hidden FROM reviews WHERE id = $revId")->fetchColumn();
     assert($restoredHidden === (int)$testRev['is_hidden'], "Review hidden status must be restored to original state");
     echo "PASS: toggle_review_hidden successfully toggled and restored review #{$revId}.\n";

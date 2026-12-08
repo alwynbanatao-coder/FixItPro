@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1000" viewBox="0 0 1800 1000">
+<rect width="1800" height="1000" fill="white"/>
+<text x="55" y="61" text-anchor="start" font-family="Arial" font-size="31" font-weight="700" fill="#203247">Application and module architecture</text>
+<line x1="55" y1="82" x2="1745" y2="82" stroke="#A9BBC9" stroke-width="2"/>
+<text x="55" y="107" text-anchor="start" font-family="Arial" font-size="16" font-weight="400" fill="#536A7E">Role interfaces share PHP services and the relational data layer</text>
+<rect x="65" y="160" width="545" height="475" rx="14" fill="#EAF3F8" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="83" y="199" text-anchor="start" font-family="Arial" font-size="25" font-weight="700" fill="#255C83">Customer module</text>
+<text x="83" y="236" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Registration and login</text>
+<text x="83" y="265" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Worker discovery and DSS</text>
+<text x="83" y="294" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Profiles and booking offers</text>
+<text x="83" y="323" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Tracking and history</text>
+<text x="83" y="352" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Cash confirmation; reviews; complaints</text>
+<rect x="650" y="160" width="545" height="475" rx="14" fill="#EAF3F8" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="668" y="199" text-anchor="start" font-family="Arial" font-size="25" font-weight="700" fill="#255C83">Worker module</text>
+<text x="668" y="236" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Registration and verification</text>
+<text x="668" y="265" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Profile, services and availability</text>
+<text x="668" y="294" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Offers: accept or reject</text>
+<text x="668" y="323" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Navigation and arrival</text>
+<text x="668" y="352" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Completion, cash acknowledgment, history</text>
+<rect x="1235" y="160" width="545" height="475" rx="14" fill="#EAF3F8" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="1253" y="199" text-anchor="start" font-family="Arial" font-size="25" font-weight="700" fill="#255C83">Administrator module</text>
+<text x="1253" y="236" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">OTP authentication</text>
+<text x="1253" y="265" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Worker and user management</text>
+<text x="1253" y="294" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Booking and cancellation oversight</text>
+<text x="1253" y="323" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Dispute and payment monitoring</text>
+<text x="1253" y="352" text-anchor="start" font-family="Arial" font-size="22" font-weight="400" fill="#203247">Audit and system records</text>
+<rect x="260" y="745" width="1280" height="160" rx="14" fill="#E8F3F0" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="278" y="785" text-anchor="start" font-family="Arial" font-size="26" font-weight="700" fill="#255C83">Shared PHP services</text>
+<text x="278" y="822" text-anchor="start" font-family="Arial" font-size="23" font-weight="400" fill="#203247">Authentication and CSRF | DSS and geofence | Booking lifecycle | Notifications | MariaDB</text>
+<line x1="335" y1="635" x2="335" y2="745" stroke="#255C83" stroke-width="2"/>
+<polygon points="335.0,745.0 329.2,734.5 340.8,734.5" fill="#255C83"/>
+<line x1="900" y1="635" x2="900" y2="745" stroke="#255C83" stroke-width="2"/>
+<polygon points="900.0,745.0 894.2,734.5 905.8,734.5" fill="#255C83"/>
+<line x1="1465" y1="635" x2="1465" y2="745" stroke="#255C83" stroke-width="2"/>
+<polygon points="1465.0,745.0 1459.2,734.5 1470.8,734.5" fill="#255C83"/>
+</svg>

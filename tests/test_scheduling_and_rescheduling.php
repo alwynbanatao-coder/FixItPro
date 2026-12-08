@@ -11,6 +11,258 @@ require_once __DIR__ . '/../includes/classes/AppointmentValidator.php';
 
 $pdo = getDB();
 
+if (($argv[1] ?? '') === 'overrun-smoke') {
+    if ($pdo->query('SELECT DATABASE()')->fetchColumn() !== 'skilledworker_backupdb_test'
+        || (int)$pdo->query('SELECT @@port')->fetchColumn() !== 3307) {
+        throw new RuntimeException('Proactive warning test must use skilledworker_backupdb_test:3307.');
+    }
+    $token = bin2hex(random_bytes(8));
+    $customerEmail = "schedule_overrun_customer_{$token}@example.test";
+    $workerEmail = "schedule_overrun_worker_{$token}@example.test";
+    $bookingIds = [];
+    $warningKey = '';
+    $pdo->beginTransaction();
+    try {
+        $insertUser = $pdo->prepare('INSERT INTO users (name,email,password,role,is_active,is_verified,email_verified_at) VALUES (?,?,?, ?,1,1,NOW())');
+        $insertUser->execute(['Synthetic overrun customer',$customerEmail,'disabled','customer']);
+        $customerId = (int)$pdo->lastInsertId();
+        $insertUser->execute(['Synthetic overrun worker',$workerEmail,'disabled','worker']);
+        $workerId = (int)$pdo->lastInsertId();
+        $categoryId = (int)$pdo->query('SELECT id FROM categories WHERE is_active=1 ORDER BY id LIMIT 1')->fetchColumn();
+        $pdo->prepare('INSERT INTO worker_profiles (user_id,hourly_rate,is_available,accepts_advance_booking) VALUES (?,400,1,1)')->execute([$workerId]);
+        $insertBooking = $pdo->prepare("INSERT INTO bookings (customer_id,worker_id,category_id,scheduled_at,address,status,started_at,estimated_duration_hours,travel_buffer_minutes)
+            VALUES (?,?,?,DATE_SUB(NOW(),INTERVAL 30 MINUTE),'Synthetic schedule test','in_progress',DATE_SUB(NOW(),INTERVAL 30 MINUTE),2,30)");
+        $insertBooking->execute([$customerId,$workerId,$categoryId]);
+        $bookingIds[] = (int)$pdo->lastInsertId();
+        $insertBooking = $pdo->prepare("INSERT INTO bookings (customer_id,worker_id,category_id,scheduled_at,address,status,estimated_duration_hours,travel_buffer_minutes)
+            VALUES (?,?,?,DATE_ADD(NOW(),INTERVAL 30 MINUTE),'Synthetic schedule test','accepted',2,30)");
+        $insertBooking->execute([$customerId,$workerId,$categoryId]);
+        $bookingIds[] = (int)$pdo->lastInsertId();
+        $warningKey = "schedule-overrun-warning:{$bookingIds[0]}:{$bookingIds[1]}";
+        $service = new BookingService($pdo,0,'system');
+        $service->warnUpcomingScheduleOverruns();
+        $service->warnUpcomingScheduleOverruns();
+        $warning = $pdo->prepare('SELECT COUNT(*) FROM notifications WHERE user_id=? AND dedupe_key=?');
+        $warning->execute([$workerId,$warningKey]);
+        if ((int)$warning->fetchColumn() !== 1) throw new RuntimeException('Proactive warning was not delivered exactly once to the assigned Worker.');
+        $state = $pdo->prepare('SELECT status,scheduled_at FROM bookings WHERE id IN (?,?) ORDER BY id');
+        $state->execute($bookingIds);
+        $rows = $state->fetchAll(PDO::FETCH_ASSOC);
+        if (count($rows) !== 2 || $rows[0]['status'] !== 'in_progress' || $rows[1]['status'] !== 'accepted') {
+            throw new RuntimeException('Warning altered appointment states.');
+        }
+        echo "PASS: Proactive warning reached the assigned Worker once and left both bookings unchanged.\n";
+    } finally {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+    }
+    $leftoverUsers = $pdo->prepare('SELECT COUNT(*) FROM users WHERE email IN (?,?)');
+    $leftoverUsers->execute([$customerEmail,$workerEmail]);
+    $idMarks = implode(',',array_fill(0,count($bookingIds),'?'));
+    $leftoverBookings = $bookingIds ? $pdo->prepare("SELECT COUNT(*) FROM bookings WHERE id IN ($idMarks)") : null;
+    if ($leftoverBookings) $leftoverBookings->execute($bookingIds);
+    $leftoverWarning = $pdo->prepare('SELECT COUNT(*) FROM notifications WHERE dedupe_key=?');
+    $leftoverWarning->execute([$warningKey]);
+    if ((int)$leftoverUsers->fetchColumn() !== 0 || ($leftoverBookings && (int)$leftoverBookings->fetchColumn() !== 0)
+        || (int)$leftoverWarning->fetchColumn() !== 0) {
+        throw new RuntimeException('Synthetic proactive-warning fixtures were not restored.');
+    }
+    echo "PASS: Synthetic proactive-warning fixtures rolled back.\n";
+    exit(0);
+}
+
+if (($argv[1] ?? '') === 'reschedule-smoke') {
+    if ($pdo->query('SELECT DATABASE()')->fetchColumn() !== 'skilledworker_backupdb_test'
+        || (int)$pdo->query('SELECT @@port')->fetchColumn() !== 3307) {
+        throw new RuntimeException('Rescheduling test must use skilledworker_backupdb_test:3307.');
+    }
+    $token = bin2hex(random_bytes(8));
+    $bookingIds = [];
+    $pdo->beginTransaction();
+    try {
+        $insertUser = $pdo->prepare('INSERT INTO users (name,email,password,role,is_active,is_verified,email_verified_at) VALUES (?,?,?, ?,1,1,NOW())');
+        $insertUser->execute(['Synthetic reschedule customer',"schedule_reschedule_customer_{$token}@example.test",'disabled','customer']);
+        $customerId = (int)$pdo->lastInsertId();
+        $insertUser->execute(['Synthetic competing customer',"schedule_reschedule_other_{$token}@example.test",'disabled','customer']);
+        $otherCustomerId = (int)$pdo->lastInsertId();
+        $insertUser->execute(['Synthetic reschedule worker',"schedule_reschedule_worker_{$token}@example.test",'disabled','worker']);
+        $workerId = (int)$pdo->lastInsertId();
+        $pdo->prepare('INSERT INTO worker_profiles (user_id,hourly_rate,is_available,accepts_advance_booking) VALUES (?,400,1,1)')->execute([$workerId]);
+        $profileId = (int)$pdo->lastInsertId();
+        $categoryId = (int)$pdo->query('SELECT id FROM categories WHERE is_active=1 ORDER BY id LIMIT 1')->fetchColumn();
+        $pdo->prepare("INSERT INTO worker_certifications (worker_id,category_id,cert_name,issuing_body,credential_type,certificate_number,file_path,status,expiry_date,requires_expiry_date)
+            VALUES (?,?,'Synthetic rescheduling qualification','Synthetic issuer','other_unclassified',?,'synthetic:no-file','approved',DATE_ADD(CURRENT_DATE,INTERVAL 1 YEAR),0)")
+            ->execute([$profileId,$categoryId,'RESCHEDULE-'.$token]);
+        $certificateId = (int)$pdo->lastInsertId();
+        $pdo->prepare("INSERT INTO worker_services (worker_id,category_id,status,approved_cert_id,hourly_rate,declared_skills,declared_tools,safety_pledged_at)
+            VALUES (?,?,'eligible',?,400,'Synthetic scheduling test','No tools required',NOW())")
+            ->execute([$profileId,$categoryId,$certificateId]);
+        for ($weekday = 0; $weekday < 7; $weekday++) {
+            $pdo->prepare("INSERT INTO worker_schedule (worker_id,weekday,is_working,start_time,end_time) VALUES (?,?,1,'08:00:00','18:00:00')")->execute([$profileId,$weekday]);
+        }
+        $insertBooking = $pdo->prepare("INSERT INTO bookings (customer_id,worker_id,category_id,scheduled_at,address,status,total_price,estimated_duration_hours)
+            VALUES (?,?,?,?,'Synthetic reschedule test','accepted',500.00,2)");
+        $dateOne = date('Y-m-d',strtotime('+7 days'));
+        $originalOne = "$dateOne 10:00:00";
+        $proposedOne = "$dateOne 13:00:00";
+        $insertBooking->execute([$customerId,$workerId,$categoryId,$originalOne]);
+        $firstId = (int)$pdo->lastInsertId();
+        $bookingIds[] = $firstId;
+        $customerService = new BookingService($pdo,$customerId,'customer');
+        $workerService = new BookingService($pdo,$workerId,'worker');
+        $row = $pdo->query("SELECT * FROM bookings WHERE id=$firstId")->fetch(PDO::FETCH_ASSOC);
+        if ($customerService->reschedule($row,$proposedOne) !== 'reschedule_requested') throw new RuntimeException('Customer proposal did not enter mutual-confirmation state.');
+        $row = $pdo->query("SELECT * FROM bookings WHERE id=$firstId")->fetch(PDO::FETCH_ASSOC);
+        if ($row['scheduled_at'] !== $originalOne || $row['reschedule_requested_by'] !== 'customer') throw new RuntimeException('Customer proposal replaced the original reservation or lost its initiator.');
+        $selfAcceptanceRejected = false;
+        try { $customerService->acceptReschedule($row); } catch (DomainException $exception) { $selfAcceptanceRejected = true; }
+        if (!$selfAcceptanceRejected) throw new RuntimeException('The proposing Customer accepted their own reschedule.');
+        $workerService->acceptReschedule($row);
+        $row = $pdo->query("SELECT status,scheduled_at,total_price,reschedule_requested_by FROM bookings WHERE id=$firstId")->fetch(PDO::FETCH_ASSOC);
+        if ($row['status'] !== 'accepted' || $row['scheduled_at'] !== $proposedOne || (float)$row['total_price'] !== 500.0 || $row['reschedule_requested_by'] !== null) {
+            throw new RuntimeException('Worker acceptance did not atomically replace the reservation and preserve the agreed amount.');
+        }
+        $incidents = $pdo->prepare('SELECT COUNT(*) FROM booking_accountability_incidents WHERE booking_id=?');
+        $incidents->execute([$firstId]);
+        if ((int)$incidents->fetchColumn() !== 0) throw new RuntimeException('Mutually accepted rescheduling created a cancellation accountability incident.');
+        echo "PASS: Customer-proposed replacement required Worker acceptance and preserved price.\n";
+
+        $row = $pdo->query("SELECT * FROM bookings WHERE id=$firstId")->fetch(PDO::FETCH_ASSOC);
+        $workerService->reschedule($row, "$dateOne 15:00:00");
+        $row = $pdo->query("SELECT * FROM bookings WHERE id=$firstId")->fetch(PDO::FETCH_ASSOC);
+        $customerService->acceptReschedule($row);
+        $row = $pdo->query("SELECT status,scheduled_at,total_price FROM bookings WHERE id=$firstId")->fetch(PDO::FETCH_ASSOC);
+        if ($row['status'] !== 'accepted' || $row['scheduled_at'] !== "$dateOne 15:00:00" || (float)$row['total_price'] !== 500.0) {
+            throw new RuntimeException('Worker counterproposal did not require Customer acceptance or preserve the agreement.');
+        }
+        $row = $pdo->query("SELECT * FROM bookings WHERE id=$firstId")->fetch(PDO::FETCH_ASSOC);
+        $workerService->reschedule($row, "$dateOne 10:00:00");
+        $row = $pdo->query("SELECT * FROM bookings WHERE id=$firstId")->fetch(PDO::FETCH_ASSOC);
+        $customerService->rejectReschedule($row);
+        $row = $pdo->query("SELECT status,scheduled_at,proposed_time,total_price FROM bookings WHERE id=$firstId")->fetch(PDO::FETCH_ASSOC);
+        if ($row['status'] !== 'accepted' || $row['scheduled_at'] !== "$dateOne 15:00:00" || $row['proposed_time'] !== null || (float)$row['total_price'] !== 500.0) {
+            throw new RuntimeException('Rejecting a counterproposal changed the confirmed appointment or agreed amount.');
+        }
+        $incidents->execute([$firstId]);
+        if ((int)$incidents->fetchColumn() !== 0) throw new RuntimeException('Rescheduling counterproposal or rejection created a cancellation accountability incident.');
+        echo "PASS: Worker counterproposal required Customer acceptance; rejection retained the last confirmed appointment and price.\n";
+
+        $dateTwo = date('Y-m-d',strtotime('+14 days'));
+        $originalTwo = "$dateTwo 10:00:00";
+        $proposedTwo = "$dateTwo 13:00:00";
+        $otherCustomerService = new BookingService($pdo,$otherCustomerId,'customer');
+        $insertBooking->execute([$otherCustomerId,$workerId,$categoryId,$originalTwo]);
+        $secondId = (int)$pdo->lastInsertId();
+        $bookingIds[] = $secondId;
+        $row = $pdo->query("SELECT * FROM bookings WHERE id=$secondId")->fetch(PDO::FETCH_ASSOC);
+        $workerService->reschedule($row,$proposedTwo);
+        $insertBooking->execute([$customerId,$workerId,$categoryId,$proposedTwo]);
+        $bookingIds[] = (int)$pdo->lastInsertId();
+        $pdo->query("SELECT id FROM bookings WHERE id=$secondId FOR UPDATE")->fetchColumn();
+        $row = $pdo->query("SELECT * FROM bookings WHERE id=$secondId")->fetch(PDO::FETCH_ASSOC);
+        $conflictRejected = false;
+        try { $otherCustomerService->acceptReschedule($row); } catch (Throwable $exception) { $conflictRejected = str_contains($exception->getMessage(),'no longer available'); }
+        $row = $pdo->query("SELECT status,scheduled_at,proposed_time,reschedule_requested_by,total_price FROM bookings WHERE id=$secondId")->fetch(PDO::FETCH_ASSOC);
+        if (!$conflictRejected || $row['status'] !== 'reschedule_requested' || $row['scheduled_at'] !== $originalTwo
+            || $row['proposed_time'] !== $proposedTwo || $row['reschedule_requested_by'] !== 'worker' || (float)$row['total_price'] !== 500.0) {
+            throw new RuntimeException('Conflict acceptance changed the confirmed appointment or agreement.');
+        }
+        $incidents->execute([$secondId]);
+        if ((int)$incidents->fetchColumn() !== 0) throw new RuntimeException('Rejected conflicting rescheduling created a cancellation accountability incident.');
+        echo "PASS: Worker proposal revalidated a newly occupied slot and retained the original agreement.\n";
+        $pdo->prepare('UPDATE bookings SET proposal_expires_at=DATE_SUB(NOW(),INTERVAL 1 SECOND) WHERE id=?')->execute([$secondId]);
+        $row = $pdo->query("SELECT * FROM bookings WHERE id=$secondId")->fetch(PDO::FETCH_ASSOC);
+        if ($otherCustomerService->acceptReschedule($row) !== 'proposal_expired') throw new RuntimeException('Expired proposal was not closed through the acceptance guard.');
+        $row = $pdo->query("SELECT status,scheduled_at,proposed_time,reschedule_requested_by,total_price FROM bookings WHERE id=$secondId")->fetch(PDO::FETCH_ASSOC);
+        if ($row['status'] !== 'accepted' || $row['scheduled_at'] !== $originalTwo || $row['proposed_time'] !== null
+            || $row['reschedule_requested_by'] !== null || (float)$row['total_price'] !== 500.0) {
+            throw new RuntimeException('Expired proposal changed the original appointment or agreement.');
+        }
+        $incidents->execute([$secondId]);
+        if ((int)$incidents->fetchColumn() !== 0) throw new RuntimeException('Expired proposal created a cancellation accountability incident.');
+        echo "PASS: Expired proposal restored the original confirmed appointment without accountability.\n";
+    } finally {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+    }
+    $leftover = $pdo->prepare('SELECT COUNT(*) FROM users WHERE email LIKE ?');
+    $leftover->execute(["schedule_reschedule_%_{$token}@example.test"]);
+    $leftoverBookingCount = 0;
+    if ($bookingIds) {
+        $marks = implode(',',array_fill(0,count($bookingIds),'?'));
+        $leftoverBookings = $pdo->prepare("SELECT COUNT(*) FROM bookings WHERE id IN ($marks)");
+        $leftoverBookings->execute($bookingIds);
+        $leftoverBookingCount = (int)$leftoverBookings->fetchColumn();
+    }
+    if ((int)$leftover->fetchColumn() !== 0 || $leftoverBookingCount !== 0) {
+        throw new RuntimeException('Synthetic rescheduling fixtures were not restored.');
+    }
+    echo "PASS: Synthetic rescheduling fixtures rolled back.\n";
+    exit(0);
+}
+
+if (($argv[1] ?? '') === 'terminal-cancel-smoke') {
+    if ($pdo->query('SELECT DATABASE()')->fetchColumn() !== 'skilledworker_backupdb_test'
+        || (int)$pdo->query('SELECT @@port')->fetchColumn() !== 3307) {
+        throw new RuntimeException('Terminal cancellation test must use skilledworker_backupdb_test:3307.');
+    }
+    $token = bin2hex(random_bytes(8));
+    $customerEmail = "terminal_cancel_customer_{$token}@example.test";
+    $workerEmail = "terminal_cancel_worker_{$token}@example.test";
+    $adminEmail = "terminal_cancel_admin_{$token}@example.test";
+    $bookingId = 0;
+    $pdo->beginTransaction();
+    try {
+        $insertUser = $pdo->prepare('INSERT INTO users (name,email,password,role,is_active,is_verified,email_verified_at) VALUES (?,?,?, ?,1,1,NOW())');
+        $insertUser->execute(['Synthetic terminal customer',$customerEmail,'disabled','customer']);
+        $customerId = (int)$pdo->lastInsertId();
+        $insertUser->execute(['Synthetic terminal worker',$workerEmail,'disabled','worker']);
+        $workerId = (int)$pdo->lastInsertId();
+        $insertUser->execute(['Synthetic terminal administrator',$adminEmail,'disabled','admin']);
+        $adminId = (int)$pdo->lastInsertId();
+        $pdo->prepare('INSERT INTO worker_profiles (user_id,hourly_rate,is_available,accepts_advance_booking) VALUES (?,400,1,1)')
+            ->execute([$workerId]);
+        $categoryId = (int)$pdo->query('SELECT id FROM categories WHERE is_active=1 ORDER BY id LIMIT 1')->fetchColumn();
+        if ($categoryId <= 0) throw new RuntimeException('An active category is required for the terminal-cancellation fixture.');
+        $pdo->prepare("INSERT INTO bookings (customer_id,worker_id,category_id,scheduled_at,address,status,total_price,estimated_duration_hours)
+            VALUES (?,?,?,DATE_SUB(NOW(),INTERVAL 1 DAY),'Synthetic terminal status test','completed',500.00,2)")
+            ->execute([$customerId,$workerId,$categoryId]);
+        $bookingId = (int)$pdo->lastInsertId();
+        $booking = $pdo->query("SELECT * FROM bookings WHERE id=$bookingId")->fetch(PDO::FETCH_ASSOC);
+        if (BookingCancellation::isGoverned($booking)) {
+            throw new RuntimeException('This smoke test must exercise the legacy cancellation path.');
+        }
+        $adminService = new BookingService($pdo,$adminId,'admin');
+        $rejectionMessage = null;
+        try {
+            $adminService->cancel($booking,'Synthetic attempt to cancel completed booking');
+        } catch (Exception $exception) {
+            $rejectionMessage = $exception->getMessage();
+        }
+        if ($rejectionMessage !== 'This booking cannot be cancelled at its current status.') {
+            throw new RuntimeException('Administrator cancellation was not rejected by the terminal-state guard.');
+        }
+        $status = $pdo->query("SELECT status FROM bookings WHERE id=$bookingId")->fetchColumn();
+        if ($status !== 'completed') throw new RuntimeException('Rejected cancellation changed the completed booking status.');
+        $pdo->prepare("UPDATE bookings SET status='overdue' WHERE id=?")->execute([$bookingId]);
+        $overdueBooking = $pdo->query("SELECT * FROM bookings WHERE id=$bookingId")->fetch(PDO::FETCH_ASSOC);
+        if ($adminService->cancel($overdueBooking,'Synthetic overdue booking closure') !== 'cancelled'
+            || $pdo->query("SELECT status FROM bookings WHERE id=$bookingId")->fetchColumn() !== 'cancelled') {
+            throw new RuntimeException('Administrator can no longer close a cancellable overdue booking.');
+        }
+        echo "PASS: Administrator cannot cancel completed legacy bookings and can still close overdue bookings.\n";
+    } finally {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+    }
+    $leftoverUsers = $pdo->prepare('SELECT COUNT(*) FROM users WHERE email IN (?,?,?)');
+    $leftoverUsers->execute([$customerEmail,$workerEmail,$adminEmail]);
+    $leftoverBookings = $pdo->prepare('SELECT COUNT(*) FROM bookings WHERE id=?');
+    $leftoverBookings->execute([$bookingId]);
+    if ((int)$leftoverUsers->fetchColumn() !== 0 || (int)$leftoverBookings->fetchColumn() !== 0) {
+        throw new RuntimeException('Synthetic terminal-cancellation fixture was not rolled back.');
+    }
+    echo "PASS: Synthetic terminal-cancellation fixture rolled back.\n";
+    exit(0);
+}
+
 echo "====================================================================\n";
 echo "FIXITPRO SCHEDULING, CONCURRENCY & RESCHEDULING AUTOMATED TEST SUITE\n";
 echo "====================================================================\n\n";
@@ -26,8 +278,11 @@ try {
     $workerEmail = "sched_worker_{$t}@example.com";
 
     // 1. Create customer
-    $pdo->prepare("INSERT INTO users (name, email, password, role, is_active, is_verified, email_verified_at) VALUES ('Schedule Customer', ?, 'hash', 'customer', 1, 1, NOW())")->execute([$custEmail]);
+    $pdo->prepare("INSERT INTO users (name, email, password, role, is_active, is_verified, email_verified_at, phone, address, default_barangay, default_landmark, default_lat, default_lng) VALUES ('Schedule Customer', ?, 'hash', 'customer', 1, 1, NOW(), '09171234567', 'Lacson Street', 'Barangay 1', 'Near plaza', 10.6765, 122.9509)")->execute([$custEmail]);
     $custId = (int)$pdo->lastInsertId();
+    if (function_exists('customerDeclarationsReady') && customerDeclarationsReady($pdo)) {
+        $pdo->prepare("INSERT INTO customer_declarations (user_id, policy_version, declared_at) VALUES (?, '20261125', NOW())")->execute([$custId]);
+    }
 
     // 2. Create worker user
     $pdo->prepare("INSERT INTO users (name, email, password, role, is_active, is_verified, email_verified_at) VALUES ('Schedule Worker', ?, 'hash', 'worker', 1, 1, NOW())")->execute([$workerEmail]);
@@ -41,17 +296,20 @@ try {
 
     // Now insert our actual worker's profile
     $pdo->prepare("
-        INSERT INTO worker_profiles (user_id, hourly_rate, is_available, accepts_advance_booking, service_radius_km, service_lat, service_lng, lat, lng)
-        VALUES (?, 500.00, 1, 1, 10, 10.6765, 122.9509, 10.6765, 122.9509)
+        INSERT INTO worker_profiles (user_id, hourly_rate, minimum_billable_hours, is_available, accepts_advance_booking, service_radius_km, service_lat, service_lng, lat, lng, bio, experience_years, safety_pledge_agreed_at, resume_completed_at)
+        VALUES (?, 500.00, 1, 1, 1, 10, 10.6765, 122.9509, 10.6765, 122.9509, 'Experienced professional plumber with extensive residential repair experience.', 5, NOW(), NOW())
     ")->execute([$workerUserId]);
     $workerProfileId = (int)$pdo->lastInsertId();
 
     assert($workerUserId !== $workerProfileId, "TEST PREREQUISITE: worker user ID must differ from worker profile ID to test ID distinction.");
     echo "PASS: Fixture created. Worker user_id={$workerUserId}, worker_profile_id={$workerProfileId} (Differing IDs verified).\n";
 
-    // 4. Assign Category to Worker
+    // 4. Assign Category & Approved Certification to Worker
     $catId = (int)$pdo->query("SELECT id FROM categories WHERE is_active=1 LIMIT 1")->fetchColumn();
-    $pdo->prepare("INSERT INTO worker_services (worker_id, category_id) VALUES (?, ?)")->execute([$workerProfileId, $catId]);
+    $pdo->prepare('INSERT INTO worker_certifications (worker_id, category_id, cert_name, issuing_body, credential_type, regulatory_scope, certificate_number, file_path, status, expiry_date, requires_expiry_date)
+        VALUES (?, ?, "PRC Licensed Master Plumber", "Professional Regulation Commission", "prc_license", "prc_master_plumber", "LMP-009988", "assets/uploads/certifications/p5_plumb.pdf", "approved", "2028-12-31", 1)')->execute([$workerProfileId, $catId]);
+    $certId = (int)$pdo->lastInsertId();
+    $pdo->prepare("INSERT INTO worker_services (worker_id, category_id, status, approved_cert_id, hourly_rate, declared_skills, declared_tools, safety_pledged_at) VALUES (?, ?, 'eligible', ?, 500.00, 'Pipe repairs and water heating systems.', 'Wrenches, pipe cutters, pressure testers.', NOW())")->execute([$workerProfileId, $catId, $certId]);
 
     // 5. Setup Schedule: Mon-Fri working 08:00 to 18:00 (Weekdays 1 to 5). Sunday (0) and Saturday (6) NOT working.
     for ($d = 1; $d <= 5; $d++) {
@@ -78,10 +336,14 @@ try {
         $workerUserId,
         $catId,
         $scheduledAt,
-        "Fixing water heater connection pipes in bathroom",
+        "Fixing water heater connection pipes in the master bathroom today",
         "Lacson St, Barangay 1, Bacolod City",
         10.6765,
-        122.9509
+        122.9509,
+        null,
+        false,
+        2,
+        true
     );
     assert(!empty($created['booking_id']), "Booking creation must succeed for standard slot 10:00");
     $bId1 = (int)$created['booking_id'];
@@ -105,10 +367,14 @@ try {
             $workerUserId,
             $catId,
             $scheduledAt,
-            "Overlapping appointment attempt at same time",
+            "Overlapping appointment attempt at the same exact time for testing",
             "Lacson St, Barangay 1, Bacolod City",
             10.6765,
-            122.9509
+            122.9509,
+            null,
+            false,
+            2,
+            true
         );
     } catch (Exception $e) {
         $threwOverlap = true;
@@ -152,7 +418,8 @@ try {
     echo "\n=== TEST 5: Invalid Dates, Nonstandard Starts, Horizon, and Lead Time ===";
     // Nonstandard start (e.g. 11:15)
     $nonstdCheck = $validator->validateAppointment($workerUserId, "{$bookingDate} 11:15:00");
-    assert($nonstdCheck['valid'] === false && str_contains($nonstdCheck['reason'], 'standard start times'), "Nonstandard slot 11:15 must be rejected");
+    assert($nonstdCheck['valid'] === false && str_contains($nonstdCheck['reason'], '30-minute boundary'), "Nonstandard slot 11:15 must be rejected");
+    foreach (['08:30', '09:00', '14:30'] as $aligned) assert(AppointmentValidator::isStandardSlot($aligned), "Aligned start {$aligned} must be accepted by the shared policy");
     echo "PASS: Nonstandard start slot rejected.\n";
 
     // Past date
@@ -160,11 +427,11 @@ try {
     assert($pastCheck['valid'] === false && str_contains($pastCheck['reason'], 'past'), "Past date must be rejected");
     echo "PASS: Past date rejected.\n";
 
-    // Beyond 30 days horizon
-    $farDate = date('Y-m-d 10:00:00', strtotime('+45 days'));
+    // Beyond 14 days (no 14-day horizon cap)
+    $farDate = date('Y-m-d 10:00:00', strtotime('+15 days'));
     $horizonCheck = $validator->validateAppointment($workerUserId, $farDate);
-    assert($horizonCheck['valid'] === false && str_contains($horizonCheck['reason'], '30 days'), "Date beyond 30 days must be rejected");
-    echo "PASS: Date beyond 30 days horizon rejected.\n";
+    assert(!str_contains($horizonCheck['reason'] ?? '', '14 days'), "Date beyond 14 days must not be rejected by a 14-day horizon cap");
+    echo "PASS: No 14-day horizon cap enforced.\n";
 
     // ------------------------------------------------------------------
     // TEST 6: Blackout Dates
@@ -177,6 +444,28 @@ try {
     $blackoutCheck = $validator->validateAppointment($workerUserId, $blackoutSlot);
     assert($blackoutCheck['valid'] === false && str_contains($blackoutCheck['reason'], 'unavailable'), "Blackout date must be rejected");
     echo "PASS: Blackout date correctly rejected.\n";
+
+    // ------------------------------------------------------------------
+    // TEST 6B: Date-Specific Unavailability Exceptions
+    // ------------------------------------------------------------------
+    echo "\n=== TEST 6B: Date-Specific Unavailability Exceptions ===";
+    if (!AppointmentValidator::scheduleExceptionsEnabled($pdo)) {
+        throw new RuntimeException('Flexible-scheduling migration is required for exception validation tests.');
+    }
+    $exceptionDate = date('Y-m-d', strtotime('next Tuesday +14 days'));
+    $pdo->prepare('INSERT INTO worker_schedule_exceptions (worker_id,unavailable_from,unavailable_until,reason) VALUES (?,?,?,?)')
+        ->execute([$workerProfileId, "$exceptionDate 13:00:00", "$exceptionDate 15:00:00", 'Synthetic personal break']);
+    $exceptionCheck = $validator->validateAppointment($workerUserId, "$exceptionDate 13:00:00");
+    assert($exceptionCheck['valid'] === false && str_contains($exceptionCheck['reason'], 'unavailable'), "Appointment intersecting a worker exception must be rejected");
+    $beforeException = $validator->validateAppointment($workerUserId, "$exceptionDate 10:00:00");
+    assert($beforeException['valid'] === true, "Appointment outside a worker exception must remain available");
+    $previewValidator = $validator->forSlotPreview([$workerUserId => $catId], [$exceptionDate]);
+    $previewException = $previewValidator->validateAppointment($workerUserId, "$exceptionDate 13:00:00", [
+        'for_slot_view' => true,
+        'category_id' => $catId,
+    ]);
+    assert($previewException['valid'] === false && str_contains($previewException['reason'], 'unavailable'), "Slot previews must include worker exceptions");
+    echo "PASS: Live and preview validation both exclude a worker's date-specific unavailable period.\n";
 
     // ------------------------------------------------------------------
     // TEST 7: Coverage, Service Eligibility & Service Radius
@@ -208,15 +497,29 @@ try {
         $workerUserId,
         $catId,
         $originalTime,
-        "Fixing aircon water leak",
+        "Fixing aircon water leak in the living room area immediately",
         "Lacson St, Barangay 1, Bacolod City",
         10.6765,
-        122.9509
+        122.9509,
+        null,
+        false,
+        2,
+        true
     );
     $bId2 = (int)$created2['booking_id'];
     $bRow2 = $pdo->query("SELECT * FROM bookings WHERE id = {$bId2}")->fetch();
 
-    // Worker proposes reschedule to 13:00
+    // Rescheduling directly from pending must fail; must be accepted first
+    try {
+        $workerBs->reschedule($bRow2, $proposedTime);
+        assert(false, "Pending bookings must not be directly rescheduled");
+    } catch (Exception $e) {
+        assert(str_contains($e->getMessage(), 'Only accepted bookings can be rescheduled'));
+    }
+    $workerBs->accept($bRow2);
+    $bRow2 = $pdo->query("SELECT * FROM bookings WHERE id = {$bId2}")->fetch();
+
+    // Worker proposes reschedule to 13:00 on accepted booking
     $resStatus = $workerBs->reschedule($bRow2, $proposedTime);
     assert($resStatus === 'reschedule_requested', "Status should transition to reschedule_requested");
 
@@ -229,14 +532,78 @@ try {
     assert($propCheck['valid'] === true, "Proposed time slot must NOT be reserved prior to customer acceptance");
     echo "PASS: Reschedule semantics verified: original slot reserved, proposed slot free.\n";
 
+    // Customer may initiate; only the Worker may accept, and pricing stays unchanged.
+    $twoWayDate = date('Y-m-d', strtotime('next Friday +14 days'));
+    $twoWayOriginal = "$twoWayDate 10:00:00";
+    $twoWayProposed = "$twoWayDate 13:00:00";
+    $twoWayCreated = $custBs->createBooking(
+        $custId,
+        $workerUserId,
+        $catId,
+        $twoWayOriginal,
+        "Customer initiated a mutually confirmed replacement appointment",
+        "Lacson St, Barangay 1, Bacolod City",
+        10.6765,
+        122.9509,
+        null,
+        false,
+        2,
+        true
+    );
+    $twoWayId = (int)$twoWayCreated['booking_id'];
+    $twoWayRow = $pdo->query("SELECT * FROM bookings WHERE id = {$twoWayId}")->fetch();
+    $workerBs->accept($twoWayRow);
+    $twoWayRow = $pdo->query("SELECT * FROM bookings WHERE id = {$twoWayId}")->fetch();
+    $priceBeforeReschedule = (string)$twoWayRow['total_price'];
+    $custBs->reschedule($twoWayRow, $twoWayProposed);
+    $twoWayRow = $pdo->query("SELECT * FROM bookings WHERE id = {$twoWayId}")->fetch();
+    assert($twoWayRow['reschedule_requested_by'] === 'customer', "Customer-originated proposal must record its initiator");
+    $customerSelfAcceptRejected = false;
+    try {
+        $custBs->acceptReschedule($twoWayRow);
+    } catch (DomainException $e) {
+        $customerSelfAcceptRejected = str_contains($e->getMessage(), 'cannot accept');
+    }
+    assert($customerSelfAcceptRejected, "The proposer must not accept their own replacement appointment");
+    $workerBs->acceptReschedule($twoWayRow);
+    $twoWayFinal = $pdo->query("SELECT status,scheduled_at,total_price,reschedule_requested_by FROM bookings WHERE id = {$twoWayId}")->fetch();
+    assert($twoWayFinal['status'] === 'accepted' && $twoWayFinal['scheduled_at'] === $twoWayProposed, "Worker acceptance must atomically replace the reservation");
+    assert((string)$twoWayFinal['total_price'] === $priceBeforeReschedule, "Rescheduling must preserve the agreed price");
+    assert($twoWayFinal['reschedule_requested_by'] === null, "Completed reschedule must clear its initiator");
+    echo "PASS: Customer-initiated replacement required Worker acceptance and preserved the original price.\n";
+
+    // Proactive overrun warning is idempotent and does not change either booking.
+    $pdo->prepare("INSERT INTO bookings (customer_id,worker_id,category_id,scheduled_at,address,status,started_at,estimated_duration_hours)
+        VALUES (?,?,?,DATE_SUB(NOW(),INTERVAL 30 MINUTE),'Synthetic address','in_progress',DATE_SUB(NOW(),INTERVAL 30 MINUTE),2)")
+        ->execute([$custId,$workerUserId,$catId]);
+    $overrunBookingId = (int)$pdo->lastInsertId();
+    $pdo->prepare("INSERT INTO bookings (customer_id,worker_id,category_id,scheduled_at,address,status,estimated_duration_hours)
+        VALUES (?,?,?,DATE_ADD(NOW(),INTERVAL 30 MINUTE),'Synthetic address','accepted',2)")
+        ->execute([$custId,$workerUserId,$catId]);
+    $nextBookingId = (int)$pdo->lastInsertId();
+    $systemBookingService = new BookingService($pdo, 0, 'system');
+    $systemBookingService->warnUpcomingScheduleOverruns();
+    $systemBookingService->warnUpcomingScheduleOverruns();
+    $warningKey = "schedule-overrun-warning:{$overrunBookingId}:{$nextBookingId}";
+    $warningQuery = $pdo->prepare('SELECT COUNT(*) FROM notifications WHERE user_id=? AND dedupe_key=?');
+    $warningQuery->execute([$workerUserId,$warningKey]);
+    assert((int)$warningQuery->fetchColumn() === 1, "Proactive overrun warning must be deduplicated for the assigned Worker");
+    $unchanged = $pdo->prepare('SELECT status,scheduled_at FROM bookings WHERE id IN (?,?) ORDER BY id');
+    $unchanged->execute([$overrunBookingId,$nextBookingId]);
+    assert(count($unchanged->fetchAll(PDO::FETCH_ASSOC)) === 2, "Proactive warnings must not change appointment records");
+    echo "PASS: Maintenance warns the Worker proactively and deduplicates without changing booking states.\n";
+
     // ------------------------------------------------------------------
     // TEST 9: Competing Booking Occupies Proposed Slot Before Acceptance
     // ------------------------------------------------------------------
     echo "\n=== TEST 9: Competing Booking Occupies Slot Before Acceptance ===";
     // Another customer books the proposed 13:00 slot!
     $cust2Email = "sched_cust2_{$t}@example.com";
-    $pdo->prepare("INSERT INTO users (name, email, password, role, is_active, is_verified, email_verified_at) VALUES ('Customer Two', ?, 'hash', 'customer', 1, 1, NOW())")->execute([$cust2Email]);
+    $pdo->prepare("INSERT INTO users (name, email, password, role, is_active, is_verified, email_verified_at, phone, address, default_barangay, default_landmark, default_lat, default_lng) VALUES ('Customer Two', ?, 'hash', 'customer', 1, 1, NOW(), '09171234568', 'Lacson Street', 'Barangay 1', 'Near plaza', 10.6765, 122.9509)")->execute([$cust2Email]);
     $cust2Id = (int)$pdo->lastInsertId();
+    if (function_exists('customerDeclarationsReady') && customerDeclarationsReady($pdo)) {
+        $pdo->prepare("INSERT INTO customer_declarations (user_id, policy_version, declared_at) VALUES (?, '20261125', NOW())")->execute([$cust2Id]);
+    }
     $cust2Bs = new BookingService($pdo, $cust2Id, 'customer');
 
     $competing = $cust2Bs->createBooking(
@@ -244,12 +611,17 @@ try {
         $workerUserId,
         $catId,
         $proposedTime,
-        "Another repair booking competing for 13:00 slot",
+        "Another repair booking competing for thirteen hundred slot right now",
         "Lacson St, Barangay 1, Bacolod City",
         10.6765,
-        122.9509
+        122.9509,
+        null,
+        false,
+        2,
+        true
     );
     assert(!empty($competing['booking_id']), "Competing booking on proposed slot succeeded");
+    $workerBs->accept($pdo->query("SELECT * FROM bookings WHERE id = {$competing['booking_id']}")->fetch());
 
     // Now original customer attempts to accept the proposal for 13:00
     $threwConflictAccept = false;
@@ -305,7 +677,7 @@ try {
     );
 
     $notifStmt = $pdo->prepare("SELECT * FROM notifications WHERE dedupe_key = ?");
-    $notifStmt->execute(["booking:{$expiredBId}:expired:{$custId}"]);
+    $notifStmt->execute(["booking-sla:{$expiredBId}:customer"]);
     assert($notifStmt->fetch() !== false, "Deduplicated notification must be generated");
     echo "PASS: Automated expiry task cancelled expired request, logged history, and generated deduplicated notifications.\n";
 

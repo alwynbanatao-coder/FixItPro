@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900">
+<rect width="1600" height="900" fill="white"/>
+<text x="55" y="61" text-anchor="start" font-family="Arial" font-size="31" font-weight="700" fill="#203247">Network architecture</text>
+<line x1="55" y1="82" x2="1545" y2="82" stroke="#A9BBC9" stroke-width="2"/>
+<text x="55" y="107" text-anchor="start" font-family="Arial" font-size="16" font-weight="400" fill="#536A7E">Verified local XAMPP environment; public hosting is not asserted</text>
+<rect x="80" y="170" width="330" height="130" rx="14" fill="#EAF3F8" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="98" y="206" text-anchor="start" font-family="Arial" font-size="22" font-weight="700" fill="#255C83">Customer browser</text>
+<text x="98" y="242" text-anchor="start" font-family="Arial" font-size="18" font-weight="400" fill="#203247">Phone or computer; internet or local</text>
+<text x="98" y="267" text-anchor="start" font-family="Arial" font-size="18" font-weight="400" fill="#203247">network</text>
+<rect x="80" y="355" width="330" height="130" rx="14" fill="#EAF3F8" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="98" y="391" text-anchor="start" font-family="Arial" font-size="22" font-weight="700" fill="#255C83">Worker browser</text>
+<text x="98" y="427" text-anchor="start" font-family="Arial" font-size="18" font-weight="400" fill="#203247">Phone or computer; internet or local</text>
+<text x="98" y="452" text-anchor="start" font-family="Arial" font-size="18" font-weight="400" fill="#203247">network</text>
+<rect x="80" y="540" width="330" height="130" rx="14" fill="#EAF3F8" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="98" y="576" text-anchor="start" font-family="Arial" font-size="22" font-weight="700" fill="#255C83">Administrator browser</text>
+<text x="98" y="612" text-anchor="start" font-family="Arial" font-size="18" font-weight="400" fill="#203247">Phone or computer; internet or local</text>
+<text x="98" y="637" text-anchor="start" font-family="Arial" font-size="18" font-weight="400" fill="#203247">network</text>
+<rect x="610" y="320" width="370" height="170" rx="14" fill="#E8F3F0" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="628" y="356" text-anchor="start" font-family="Arial" font-size="22" font-weight="700" fill="#255C83">Apache and PHP application</text>
+<text x="628" y="392" text-anchor="start" font-family="Arial" font-size="18" font-weight="400" fill="#203247">HTTP requests, role pages, APIs and</text>
+<text x="628" y="417" text-anchor="start" font-family="Arial" font-size="18" font-weight="400" fill="#203247">business rules</text>
+<rect x="1170" y="190" width="330" height="140" rx="14" fill="#EAF3F8" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="1188" y="226" text-anchor="start" font-family="Arial" font-size="22" font-weight="700" fill="#255C83">MariaDB on port 3307</text>
+<text x="1188" y="262" text-anchor="start" font-family="Arial" font-size="18" font-weight="400" fill="#203247">skilledworkers database</text>
+<rect x="1170" y="505" width="330" height="140" rx="14" fill="#FBF1E5" stroke="#A9BBC9" stroke-width="1.4"/>
+<text x="1188" y="541" text-anchor="start" font-family="Arial" font-size="22" font-weight="700" fill="#255C83">External services</text>
+<text x="1188" y="577" text-anchor="start" font-family="Arial" font-size="18" font-weight="400" fill="#203247">Map tiles, browser geolocation and</text>
+<text x="1188" y="602" text-anchor="start" font-family="Arial" font-size="18" font-weight="400" fill="#203247">email where configured</text>
+<line x1="410" y1="235" x2="610" y2="405" stroke="#255C83" stroke-width="2"/>
+<polygon points="610.0,405.0 598.3,402.6 605.7,393.8" fill="#255C83"/>
+<line x1="410" y1="420" x2="610" y2="405" stroke="#255C83" stroke-width="2"/>
+<polygon points="610.0,405.0 599.9,411.5 599.1,400.1" fill="#255C83"/>
+<line x1="410" y1="605" x2="610" y2="405" stroke="#255C83" stroke-width="2"/>
+<polygon points="610.0,405.0 606.6,416.5 598.5,408.4" fill="#255C83"/>
+<line x1="980" y1="370" x2="1170" y2="260" stroke="#255C83" stroke-width="2"/>
+<polygon points="1170.0,260.0 1163.8,270.3 1158.0,260.3" fill="#255C83"/>
+<text x="1075.0" y="311.0" text-anchor="middle" font-family="Arial" font-size="16" font-weight="400" fill="#536A7E">SQL</text>
+<line x1="980" y1="435" x2="1170" y2="575" stroke="#255C83" stroke-width="2"/>
+<polygon points="1170.0,575.0 1158.1,573.4 1164.9,564.1" fill="#255C83"/>
+<text x="1075.0" y="501.0" text-anchor="middle" font-family="Arial" font-size="16" font-weight="400" fill="#536A7E">Map / mail</text>
+</svg>

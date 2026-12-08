@@ -8,6 +8,7 @@ $suffix = bin2hex(random_bytes(6));
 $customerId = 0;
 $workerId = 0;
 $otherWorkerId = 0;
+$otherCustomerId = 0;
 $adminId = 0;
 $workerProfileId = 0;
 $otherWorkerProfileId = 0;
@@ -73,6 +74,8 @@ try {
     $workerId = (int)$pdo->lastInsertId();
     $userInsert->execute(['Installer Flow Other Worker', 'install-other-worker-' . $suffix . '@example.test', password_hash('SyntheticPass123!', PASSWORD_DEFAULT), 'worker']);
     $otherWorkerId = (int)$pdo->lastInsertId();
+    $userInsert->execute(['Installer Flow Other Customer', 'install-other-customer-' . $suffix . '@example.test', 'disabled-fixture-password', 'customer']);
+    $otherCustomerId = (int)$pdo->lastInsertId();
     $userInsert->execute(['Installer Flow Admin', 'install-admin-' . $suffix . '@example.test', password_hash('SyntheticPass123!', PASSWORD_DEFAULT), 'admin']);
     $adminId = (int)$pdo->lastInsertId();
 
@@ -137,10 +140,11 @@ try {
         VALUES (?, ?, ?, DATE_SUB(NOW(), INTERVAL 31 MINUTE), 'Synthetic recent-location address', 10.67650000, 122.95090000, 'accepted')
     ")->execute([$customerId, $workerId, $categoryId]);
     $recentLocationBookingId = (int)$pdo->lastInsertId();
+    $travelSessionMs = (int)floor(microtime(true) * 1000);
     $pdo->prepare("
-        INSERT INTO bookings (customer_id, worker_id, category_id, scheduled_at, address, lat, lng, status, travel_started_at, travel_started_at_ms)
-        VALUES (?, ?, ?, DATE_ADD(NOW(), INTERVAL 1 HOUR), 'Synthetic tracking address', 10.67650000, 122.95090000, 'accepted', NOW(), ?)
-    ")->execute([$customerId, $otherWorkerId, $categoryId, (int)floor(microtime(true) * 1000)]);
+        INSERT INTO bookings (customer_id, worker_id, category_id, scheduled_at, address, lat, lng, destination_confirmed, status, travel_started_at, travel_started_at_ms)
+        VALUES (?, ?, ?, DATE_ADD(NOW(), INTERVAL 1 HOUR), 'Synthetic tracking address', 10.67650000, 122.95090000, 1, 'accepted', NOW(), ?)
+    ")->execute([$customerId, $otherWorkerId, $categoryId, $travelSessionMs]);
     $travelTrackingBookingId = (int)$pdo->lastInsertId();
     foreach ([
         ['scheduled_at' => 'DATE_ADD(NOW(), INTERVAL 5 HOUR)', 'name' => 'early'],
@@ -150,11 +154,10 @@ try {
     ] as $arrivalFixture) {
         $arrivalInsert = $pdo->prepare("
             INSERT INTO bookings (
-                customer_id, worker_id, category_id, scheduled_at, address, status,
-                travel_started_at, travel_started_at_ms
-            ) VALUES (?, ?, ?, {$arrivalFixture['scheduled_at']}, 'Synthetic arrival test address', 'accepted', NOW(), ?)
+                customer_id, worker_id, category_id, scheduled_at, address, status, lat, lng, destination_confirmed
+            ) VALUES (?, ?, ?, {$arrivalFixture['scheduled_at']}, 'Synthetic arrival test address', 'accepted', 10.6765, 122.9509, 1)
         ");
-        $arrivalInsert->execute([$customerId, $workerId, $categoryId, (int)floor(microtime(true) * 1000)]);
+        $arrivalInsert->execute([$customerId, $workerId, $categoryId]);
         if ($arrivalFixture['name'] === 'early') {
             $earlyArrivalBookingId = (int)$pdo->lastInsertId();
         } elseif ($arrivalFixture['name'] === 'late') {
@@ -263,6 +266,7 @@ try {
         ['Content-Type: application/json', 'Accept: application/json'],
         json_encode([
             'booking_id' => $travelTrackingBookingId,
+            'travel_started_at_ms' => $travelSessionMs,
             'lat' => 10.6765,
             'lng' => 122.9509,
             'accuracy' => 10,
@@ -281,6 +285,7 @@ try {
         ['Content-Type: application/json', 'Accept: application/json'],
         json_encode([
             'booking_id' => $travelTrackingBookingId,
+            'travel_started_at_ms' => $travelSessionMs,
             'lat' => 10.6765,
             'lng' => 122.9509,
             'accuracy' => 500,
@@ -297,7 +302,16 @@ try {
     }
     echo "PASS: GPS freshness and accuracy validation still reject invalid fixes.\n";
 
+
     $locationFixMs = (int)floor(microtime(true) * 1000);
+    $withoutSession = requestTestApi($baseUrl . '/api/geofence.php', $sessionId, 'POST',
+        ['Content-Type: application/json', 'Accept: application/json'],
+        json_encode(['booking_id'=>$travelTrackingBookingId, 'lat'=>10.6765, 'lng'=>122.9509,
+            'accuracy'=>10, 'timestamp'=>$locationFixMs, 'csrf_token'=>$csrfToken], JSON_THROW_ON_ERROR));
+    if ($withoutSession['status'] !== 422) {
+        throw new RuntimeException('A booking GPS fix was not rejected without a travel session timestamp.');
+    }
+    echo "PASS: Booking GPS fixes require the travel session timestamp.\n";
     $locationUpdate = requestTestApi(
         $baseUrl . '/api/geofence.php',
         $sessionId,
@@ -305,6 +319,7 @@ try {
         ['Content-Type: application/json', 'Accept: application/json'],
         json_encode([
             'booking_id' => $travelTrackingBookingId,
+            'travel_started_at_ms' => $travelSessionMs,
             'lat' => 10.6765,
             'lng' => 122.9509,
             'accuracy' => 10,
@@ -323,6 +338,74 @@ try {
         || $trackingBookingState['arrival_method'] !== null) {
         throw new RuntimeException('A GPS tracking update changed booking arrival state instead of only saving location.');
     }
+    $access = ['guest'=>[null,401,401,401]];
+    foreach ([
+        'customer'=>[$customerId,'customer',200,200,200],
+        'assigned worker'=>[$otherWorkerId,'worker',403,200,200],
+        'unassigned worker'=>[$workerId,'worker',403,403,403],
+        'other customer'=>[$otherCustomerId,'customer',403,403,403],
+        'administrator'=>[$adminId,'admin',403,200,200],
+    ] as $actor=>[$uid,$role,$gps,$status,$image]) {
+        $sid = bin2hex(random_bytes(16));
+        session_id($sid); session_start();
+        $_SESSION = ['user_id'=>$uid, 'user_role'=>$role, 'csrf_token'=>$csrfToken];
+        session_write_close();
+        $access[$actor] = [$sid,$gps,$status,$image];
+    }
+    $proof = basename(realpath(__DIR__.'/..')) === DB_NAME && is_file(__DIR__.'/../synthetic-proof.png')
+        ? ((glob(__DIR__.'/../assets/uploads/proofs/*.png') ?: [])[0] ?? null) : null;
+    if ($proof !== null) {
+        $relative = 'assets/uploads/proofs/' . basename($proof);
+        $pdo->prepare('UPDATE bookings SET proof_image=?,job_photo=? WHERE id=?')
+            ->execute([$relative,$relative,$travelTrackingBookingId]);
+    }
+    foreach ($access as $actor=>[$sid,$gpsCode,$statusCode,$imageCode]) {
+        $r = requestTestApi($baseUrl.'/api/geofence.php?booking_id='.$travelTrackingBookingId,$sid,'GET',['Accept: application/json']);
+        $gps = json_decode($r['body'], true, 512, JSON_THROW_ON_ERROR);
+        if ($r['status'] !== $gpsCode || ($gpsCode === 200 ? ($gps['state'] ?? '') !== 'live' : isset($gps['lat']) || isset($gps['lng']))) {
+            throw new RuntimeException('Incorrect GPS disclosure for ' . $actor);
+        }
+        $r = requestTestApi($baseUrl.'/api/booking_status.php?id='.$travelTrackingBookingId,$sid,'GET',['Accept: application/json']);
+        if ($r['status'] !== $statusCode || preg_match('/"(lat|lng|arrival_lat|arrival_lng)"\s*:/', $r['body'])) {
+            throw new RuntimeException('Incorrect booking status disclosure for ' . $actor);
+        }
+        if ($proof !== null) foreach (['proof','job'] as $type) {
+            $r = requestTestApi($baseUrl.'/api/serve_document.php?type='.$type.'&id='.$travelTrackingBookingId,$sid,'GET',['Accept: application/json']);
+            if ($r['status'] !== $imageCode || ($imageCode === 200 && ($r['body'] !== file_get_contents($proof)
+                || !str_contains($r['headers']['cache-control'] ?? '', 'no-store')))) {
+                throw new RuntimeException('Incorrect private image access for ' . $actor);
+            }
+        }
+    }
+    echo "PASS: Guest, customer, worker and administrator role matrix protects GPS and booking status.\n";
+    echo $proof === null ? "SKIP: Image byte checks require the staged proof suite fixture.\n"
+        : "PASS: Staged job and proof images honor access and private caching.\n";
+
+    foreach ([
+        ['booking.php','customer',['action'=>'cancel','id'=>[$bookingId]],400],
+        ['booking.php','customer',['action'=>'cancel','id'=>$bookingId,'csrf_token'=>'invalid'],403],
+        ['job_action.php','assigned worker',['action'=>'decline','id'=>[$pendingBookingId]],400],
+        ['job_action.php','assigned worker',['action'=>'decline','id'=>$pendingBookingId,'csrf_token'=>'invalid'],403],
+        ['complaints.php','customer',['subject'=>['invalid']],400],
+        ['complaints.php','customer',['action'=>'invalid'],400],
+    ] as [$endpoint,$actor,$payload,$code]) {
+        $r = requestTestApi($baseUrl.'/api/'.$endpoint,$access[$actor][0],'POST',
+            ['Content-Type: application/x-www-form-urlencoded'],http_build_query($payload + ['csrf_token'=>$csrfToken]));
+        if ($r['status'] !== $code) throw new RuntimeException('Malformed request was not rejected by ' . $endpoint);
+    }
+    echo "PASS: Malformed booking inputs and invalid CSRF tokens are rejected.\n";
+    $privateLookup = requestTestApi($baseUrl.'/api/dss.php?view=cards', $access['customer'][0], 'POST',
+        ['Content-Type: application/x-www-form-urlencoded'], 'lat=10.6765&lng=122.9509');
+    $dssData = json_decode($privateLookup['body'], true, 512, JSON_THROW_ON_ERROR);
+    if ($privateLookup['status'] !== 200 || abs(($dssData['lat'] ?? 0) - 10.6765) > 0.000001
+        || !str_contains($privateLookup['headers']['cache-control'] ?? '', 'no-store')) {
+        throw new RuntimeException('Discovery did not accept private coordinates in a no-store request body.');
+    }
+    $geocode = requestTestApi($baseUrl.'/api/reverse_geocode.php', $access['customer'][0], 'POST',
+        ['Content-Type: application/x-www-form-urlencoded'], 'lat=0&lng=0');
+    if ($geocode['status'] !== 403) throw new RuntimeException('Reverse geocode POST omitted CSRF and was accepted.');
+    echo "PASS: Discovery accepts coordinates in the request body and geocoding POST requires CSRF.\n";
+
     $workerArrivalResponse = requestTestApi(
         $baseUrl . '/api/booking.php',
         $sessionId,
@@ -338,9 +421,14 @@ try {
     $trackingBookingState = $trackingStateStmt->fetch(PDO::FETCH_ASSOC);
     if ($workerArrivalResponse['status'] !== 302
         || $trackingBookingState['status'] !== 'arrived'
-        || $trackingBookingState['arrival_method'] !== 'manual'
+        || $trackingBookingState['arrival_method'] !== 'gps'
         || empty($trackingBookingState['arrival_verified_at'])) {
-        throw new RuntimeException('Explicit worker arrival report failed or did not record its manual method and timestamp.');
+        throw new RuntimeException('Explicit worker arrival report failed or did not record its GPS method and timestamp.');
+    }
+    $r = requestTestApi($baseUrl.'/api/geofence.php?booking_id='.$travelTrackingBookingId,$access['customer'][0],'GET',['Accept: application/json']);
+    $ended = json_decode($r['body'], true, 512, JSON_THROW_ON_ERROR);
+    if (($ended['state'] ?? '') !== 'tracking_ended' || isset($ended['lat']) || isset($ended['lng'])) {
+        throw new RuntimeException('Live GPS disclosure did not stop on verified arrival.');
     }
     $actualArrivalStmt = $pdo->prepare('SELECT ABS(TIMESTAMPDIFF(SECOND, arrival_verified_at, NOW())) <= 5 FROM bookings WHERE id=?');
     $actualArrivalStmt->execute([$travelTrackingBookingId]);
@@ -359,7 +447,7 @@ try {
     if ($duplicateNearArrival['status'] !== 302 || (int)$arrivalHistoryCount->fetchColumn() !== 1) {
         throw new RuntimeException('Repeated arrival submission created an additional status transition.');
     }
-    echo "PASS: GPS updates only save location; near-time manual arrival stores actual server time and duplicate requests do not create transitions.\n";
+    echo "PASS: GPS updates only save location; GPS-verified arrival stores actual server time and duplicate requests do not create transitions.\n";
 
     session_id($sessionId);
     session_start();
@@ -401,10 +489,28 @@ try {
     $_SESSION['csrf_token'] = $csrfToken;
     session_write_close();
     echo "PASS: Deactivated workers cannot record arrival.\n";
+    // Each fixture represents an already authorized travel session. Activate one
+    // at a time so timing and evidence are tested independently of active-job occupancy.
+    $beginTravelFixture = static function (int $id) use ($pdo, $workerId): int {
+        $sessionMs = (int)floor(microtime(true) * 1000);
+        $pdo->prepare("UPDATE bookings SET travel_started_at=NOW(),travel_started_at_ms=?
+            WHERE id=? AND worker_id=? AND status='accepted'")->execute([$sessionMs, $id, $workerId]);
+        return $sessionMs;
+    };
+    $releaseTravelFixture = $pdo->prepare("UPDATE bookings SET status='completed',completed_at=NOW()
+        WHERE id=? AND worker_id=? AND status IN ('accepted','arrived','in_progress')");
     foreach ([
-        ['id' => $earlyArrivalBookingId, 'label' => 'more than 3 hours early'],
         ['id' => $lateArrivalBookingId, 'label' => 'more than 30 minutes late'],
+        ['id' => $earlyArrivalBookingId, 'label' => 'more than 3 hours early'],
     ] as $arrivalCase) {
+        $arrivalTravelMs = $beginTravelFixture($arrivalCase['id']);
+        $fix = requestTestApi($baseUrl . '/api/geofence.php', $sessionId, 'POST',
+            ['Content-Type: application/json', 'Accept: application/json'],
+            json_encode(['booking_id'=>$arrivalCase['id'], 'travel_started_at_ms'=>$arrivalTravelMs,
+                'lat'=>10.6765, 'lng'=>122.9509, 'accuracy'=>10,
+                'timestamp'=>(int)floor(microtime(true)*1000), 'csrf_token'=>$csrfToken], JSON_THROW_ON_ERROR));
+        if ($fix['status'] !== 200) throw new RuntimeException('Authorized arrival test GPS fix was rejected.');
+
         $arrivalResponse = requestTestApi(
             $baseUrl . '/api/booking.php',
             $sessionId,
@@ -421,6 +527,7 @@ try {
             throw new RuntimeException('Arrival ' . $arrivalCase['label'] . ' did not record actual server time.');
         }
         echo 'PASS: Worker arrival ' . $arrivalCase['label'] . " is accepted and timestamped by the server.\n";
+        if ($arrivalCase['id'] === $lateArrivalBookingId) $releaseTravelFixture->execute([$lateArrivalBookingId, $workerId]);
     }
 
     $startBeforeArrivalResponse = requestTestApi(
@@ -509,6 +616,8 @@ try {
     session_write_close();
     echo "PASS: An unassigned worker cannot start service on another worker's booking.\n";
 
+    $releaseTravelFixture->execute([$earlyArrivalBookingId, $workerId]);
+    $beginTravelFixture($manualLateArrivalBookingId);
     $manualRequestResponse = requestTestApi(
         $baseUrl . '/api/booking.php',
         $sessionId,
@@ -602,6 +711,8 @@ try {
     }
     echo "PASS: Customer-approved manual arrival qualifies for an explicit start-service transition.\n";
 
+    $releaseTravelFixture->execute([$manualLateArrivalBookingId, $workerId]);
+    $beginTravelFixture($manualEarlyAdminArrivalBookingId);
     $adminManualRequestResponse = requestTestApi(
         $baseUrl . '/api/booking.php',
         $sessionId,
@@ -641,14 +752,11 @@ try {
         ])
     );
     $arrivalStateStmt->execute([$manualEarlyAdminArrivalBookingId]);
-    if ($adminManualApproval['status'] !== 302 || $arrivalStateStmt->fetchColumn() !== 'arrived') {
-        throw new RuntimeException('Administrator approval of an early manual-arrival request failed.');
+    if ($adminManualApproval['status'] !== 302 || $arrivalStateStmt->fetchColumn() !== 'accepted') {
+        throw new RuntimeException('Administrator must not confirm a manual-arrival request.');
     }
-    $actualArrivalStmt->execute([$manualEarlyAdminArrivalBookingId]);
-    if (!(bool)$actualArrivalStmt->fetchColumn()) {
-        throw new RuntimeException('Administrator-approved arrival did not record actual server time.');
-    }
-    echo "PASS: Early manual arrival still requires administrator rationale/evidence and approval is not appointment-time-gated.\n";
+    echo "PASS: Administrator cannot confirm manual arrival.\n";
+    $releaseTravelFixture->execute([$manualEarlyAdminArrivalBookingId, $workerId]);
 
     session_id($sessionId);
     session_start();
@@ -656,18 +764,17 @@ try {
     $_SESSION['user_role'] = 'customer';
     $_SESSION['csrf_token'] = $csrfToken;
     session_write_close();
-    $guestCheck = requestTestApi($baseUrl . '/admin/system_check.php', null, 'GET', ['Accept: text/html']);
+    $guestCheck = requestTestApi($baseUrl . '/admin/dashboard.php', null, 'GET', ['Accept: text/html']);
     if ($guestCheck['status'] !== 302 || !str_contains($guestCheck['headers']['location'] ?? '', 'login.php')) {
-        throw new RuntimeException('Guest access to the admin system check was not redirected to login.');
+        throw new RuntimeException('Guest access to the admin dashboard was not redirected to login.');
     }
 
-    $customerCheck = requestTestApi($baseUrl . '/admin/system_check.php', $sessionId, 'GET', ['Accept: text/html']);
+    $customerCheck = requestTestApi($baseUrl . '/admin/dashboard.php', $sessionId, 'GET', ['Accept: text/html']);
     if ($customerCheck['status'] !== 302
-        || !str_contains($customerCheck['headers']['location'] ?? '', 'customer/dashboard.php')
-        || str_contains($customerCheck['body'], 'Required database tables and columns compared')) {
-        throw new RuntimeException('Customer access to the admin system check was not denied.');
+        || !str_contains($customerCheck['headers']['location'] ?? '', 'customer/dashboard.php')) {
+        throw new RuntimeException('Customer access to the admin dashboard was not denied.');
     }
-    echo "PASS: Guest and customer requests cannot open the admin system-check page.\n";
+    echo "PASS: Guest and customer requests cannot open the admin dashboard page.\n";
 
     $customerProfile = requestTestApi(
         $baseUrl . '/customer/profile.php',
@@ -864,7 +971,7 @@ try {
         $sessionId,
         'POST',
         ['Content-Type: application/json', 'X-CSRF-Token: ' . $csrfToken],
-        json_encode(['message' => 'Synthetic installer chat message', 'csrf_token' => $csrfToken], JSON_THROW_ON_ERROR)
+        json_encode(['message'=>'Synthetic installer chat message','request_id'=>bin2hex(random_bytes(16)),'csrf_token'=>$csrfToken], JSON_THROW_ON_ERROR)
     );
     $chatSendData = json_decode($chatSend['body'], true, 512, JSON_THROW_ON_ERROR);
     if ($chatSend['status'] !== 200 || empty($chatSendData['success'])) {
@@ -961,12 +1068,13 @@ try {
     }
     echo "PASS: Pending manual-arrival request blocks a worker no-show complaint.\n";
 
+    $fixtureFixMs = $beginTravelFixture($recentLocationBookingId);
     $pdo->prepare("
-        INSERT INTO worker_locations (worker_id,lat,lng,accuracy_m,fix_timestamp_ms,updated_at)
-        VALUES (?,?,?,10,?,NOW())
-        ON DUPLICATE KEY UPDATE lat=VALUES(lat),lng=VALUES(lng),accuracy_m=VALUES(accuracy_m),
+        INSERT INTO worker_locations (worker_id,booking_id,lat,lng,accuracy_m,fix_timestamp_ms,updated_at)
+        VALUES (?,?,?,?,10,?,NOW())
+        ON DUPLICATE KEY UPDATE booking_id=VALUES(booking_id),lat=VALUES(lat),lng=VALUES(lng),accuracy_m=VALUES(accuracy_m),
             fix_timestamp_ms=VALUES(fix_timestamp_ms),updated_at=NOW()
-    ")->execute([$workerId, 10.67650000, 122.95090000, (int)floor(microtime(true) * 1000)]);
+    ")->execute([$workerId, $recentLocationBookingId, 10.67650000, 122.95090000, $fixtureFixMs]);
     $recentLocationAttempt = requestTestApi(
         $baseUrl . '/api/complaints.php',
         $sessionId,
@@ -985,7 +1093,8 @@ try {
     if ($recentLocationAttempt['status'] !== 422 || $recentLocationStatus->fetchColumn() !== 'accepted') {
         throw new RuntimeException('Recent worker location near the booking did not block worker no-show filing.');
     }
-    echo "PASS: Accurate worker location within 100 m and the last 15 minutes blocks worker no-show filing.\n";
+    echo "PASS: Accurate booking-specific worker location within 100 m and the last 15 minutes blocks worker no-show filing.\n";
+    $releaseTravelFixture->execute([$recentLocationBookingId, $workerId]);
     $pdo->prepare('DELETE FROM worker_locations WHERE worker_id=?')->execute([$workerId]);
 
     $noShowDescription = 'Worker did not arrive and did not contact me.';
@@ -1106,7 +1215,7 @@ try {
         'GET',
         ['Accept: text/html']
     );
-    if (!str_contains($adminComplaintView['body'], 'Accused worker statement')
+    if ($adminComplaintView['status'] !== 200 || !str_contains($adminComplaintView['body'], 'Respondent Statement:')
         || !str_contains($adminComplaintView['body'], $workerReplyText)) {
         throw new RuntimeException('Admin complaint view did not display the worker reply before adjudication.');
     }
@@ -1220,11 +1329,11 @@ try {
         || !str_contains($cancelNotificationMessage, $expectedRebookTarget)) {
         throw new RuntimeException('Worker cancellation did not mention the late-cancel flag and prompt the customer to rebook.');
     }
-    $historyView = file_get_contents(__DIR__ . '/../customer/history.php');
-    $notificationView = file_get_contents(__DIR__ . '/../includes/header.php');
-    if (!str_contains($historyView, "e(\$event['reason'])")
-        || !str_contains($notificationView, 'body.textContent = visibleBody')) {
-        throw new RuntimeException('Cancellation reason is not escaped in all customer-facing views.');
+    $historyView = requestTestApi($baseUrl . '/customer/history.php',$access['customer'][0],'GET',['Accept: text/html']);
+    $encodedReason = htmlspecialchars($cancelReason, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    if ($historyView['status'] !== 200 || !str_contains($historyView['body'], $encodedReason)
+        || str_contains($historyView['body'], $cancelReason)) {
+        throw new RuntimeException('Cancellation reason was not escaped in rendered Booking History.');
     }
     $escapedReason = htmlspecialchars($history['reason'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
     if (str_contains($escapedReason, '<img') || !str_contains($escapedReason, '&lt;img')) {
@@ -1297,7 +1406,7 @@ try {
         $pdo->prepare('DELETE FROM admin_audit_log WHERE admin_id=?')->execute([$adminId]);
         $pdo->prepare('DELETE FROM notifications WHERE user_id=?')->execute([$adminId]);
     }
-    foreach ([$customerId, $workerId, $otherWorkerId, $adminId] as $userId) {
+    foreach ([$customerId, $workerId, $otherWorkerId, $adminId, $otherCustomerId] as $userId) {
         if ($userId > 0) {
             $pdo->prepare('DELETE FROM users WHERE id = ?')->execute([$userId]);
         }

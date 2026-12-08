@@ -1,0 +1,144 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2050" height="1490" viewBox="0 0 2050 1490">
+<rect width="2050" height="1490" fill="white"/>
+<text x="55" y="61" text-anchor="start" font-family="Arial" font-size="31" font-weight="700" fill="#203247">Data Flow Diagram Level 1</text>
+<line x1="55" y1="82" x2="1995" y2="82" stroke="#A9BBC9" stroke-width="2"/>
+<text x="55" y="107" text-anchor="start" font-family="Arial" font-size="16" font-weight="400" fill="#536A7E">Decomposition of Process 0; arrows show data, not control sequence</text>
+<rect x="45" y="265" width="340" height="130" rx="0" fill="#FFFFFF" stroke="#255C83" stroke-width="1.4"/>
+<text x="215" y="330" text-anchor="middle" font-family="Arial" font-size="22" font-weight="700" fill="#203247">Customer</text>
+<rect x="1660" y="220" width="340" height="130" rx="0" fill="#FFFFFF" stroke="#255C83" stroke-width="1.4"/>
+<text x="1830" y="285" text-anchor="middle" font-family="Arial" font-size="22" font-weight="700" fill="#203247">Worker</text>
+<rect x="45" y="1110" width="340" height="130" rx="0" fill="#FFFFFF" stroke="#255C83" stroke-width="1.4"/>
+<text x="215" y="1175" text-anchor="middle" font-family="Arial" font-size="22" font-weight="700" fill="#203247">Worker (same entity)</text>
+<rect x="1660" y="690" width="340" height="130" rx="0" fill="#FFFFFF" stroke="#255C83" stroke-width="1.4"/>
+<text x="1830" y="755" text-anchor="middle" font-family="Arial" font-size="22" font-weight="700" fill="#203247">Administrator</text>
+<rect x="1660" y="1080" width="340" height="130" rx="0" fill="#FFFFFF" stroke="#255C83" stroke-width="1.4"/>
+<text x="1830" y="1145" text-anchor="middle" font-family="Arial" font-size="22" font-weight="700" fill="#203247">Location and mail services</text>
+<rect x="460" y="160" width="360" height="170" rx="32" fill="#E8F3F0" stroke="#255C83" stroke-width="1.4"/>
+<text x="640" y="239" text-anchor="middle" font-family="Arial" font-size="22" font-weight="700" fill="#203247">1.0 Account management</text>
+<rect x="460" y="505" width="360" height="170" rx="32" fill="#E8F3F0" stroke="#255C83" stroke-width="1.4"/>
+<text x="640" y="584" text-anchor="middle" font-family="Arial" font-size="22" font-weight="700" fill="#203247">2.0 Discovery and DSS</text>
+<rect x="1040" y="160" width="360" height="170" rx="32" fill="#E8F3F0" stroke="#255C83" stroke-width="1.4"/>
+<text x="1220" y="239" text-anchor="middle" font-family="Arial" font-size="22" font-weight="700" fill="#203247">3.0 Booking and scheduling</text>
+<rect x="1040" y="505" width="360" height="170" rx="32" fill="#E8F3F0" stroke="#255C83" stroke-width="1.4"/>
+<text x="1220" y="584" text-anchor="middle" font-family="Arial" font-size="22" font-weight="700" fill="#203247">4.0 Travel and arrival</text>
+<rect x="460" y="850" width="360" height="170" rx="32" fill="#E8F3F0" stroke="#255C83" stroke-width="1.4"/>
+<text x="640" y="929" text-anchor="middle" font-family="Arial" font-size="22" font-weight="700" fill="#203247">5.0 Completion, cash and review</text>
+<rect x="1040" y="850" width="360" height="170" rx="32" fill="#E8F3F0" stroke="#255C83" stroke-width="1.4"/>
+<text x="1220" y="929" text-anchor="middle" font-family="Arial" font-size="22" font-weight="700" fill="#203247">6.0 Cancellation and oversight</text>
+<line x1="450" y1="375" x2="830" y2="375" stroke="#255C83" stroke-width="2"/>
+<line x1="450" y1="440" x2="830" y2="440" stroke="#255C83" stroke-width="2"/>
+<line x1="450" y1="375" x2="450" y2="440" stroke="#255C83" stroke-width="2"/>
+<text x="465" y="407" text-anchor="start" font-family="Arial" font-size="20" font-weight="400" fill="#203247">D1 Accounts and profiles</text>
+<line x1="1030" y1="375" x2="1410" y2="375" stroke="#255C83" stroke-width="2"/>
+<line x1="1030" y1="440" x2="1410" y2="440" stroke="#255C83" stroke-width="2"/>
+<line x1="1030" y1="375" x2="1030" y2="440" stroke="#255C83" stroke-width="2"/>
+<text x="1045" y="407" text-anchor="start" font-family="Arial" font-size="20" font-weight="400" fill="#203247">D2 Bookings and offers</text>
+<line x1="1030" y1="720" x2="1410" y2="720" stroke="#255C83" stroke-width="2"/>
+<line x1="1030" y1="785" x2="1410" y2="785" stroke="#255C83" stroke-width="2"/>
+<line x1="1030" y1="720" x2="1030" y2="785" stroke="#255C83" stroke-width="2"/>
+<text x="1045" y="752" text-anchor="start" font-family="Arial" font-size="20" font-weight="400" fill="#203247">D3 GPS and arrival</text>
+<line x1="450" y1="1065" x2="830" y2="1065" stroke="#255C83" stroke-width="2"/>
+<line x1="450" y1="1130" x2="830" y2="1130" stroke="#255C83" stroke-width="2"/>
+<line x1="450" y1="1065" x2="450" y2="1130" stroke="#255C83" stroke-width="2"/>
+<text x="465" y="1097" text-anchor="start" font-family="Arial" font-size="20" font-weight="400" fill="#203247">D4 Cash, reviews, cases</text>
+<line x1="1030" y1="1065" x2="1410" y2="1065" stroke="#255C83" stroke-width="2"/>
+<line x1="1030" y1="1130" x2="1410" y2="1130" stroke="#255C83" stroke-width="2"/>
+<line x1="1030" y1="1065" x2="1030" y2="1130" stroke="#255C83" stroke-width="2"/>
+<text x="1045" y="1097" text-anchor="start" font-family="Arial" font-size="20" font-weight="400" fill="#203247">D5 Audit and notices</text>
+<line x1="385" y1="290" x2="460" y2="220" stroke="#255C83" stroke-width="2"/>
+<polygon points="460.0,220.0 456.5,230.4 449.3,222.7" fill="#255C83"/>
+<text x="410" y="227" text-anchor="middle" font-family="Arial" font-size="17" font-weight="400" fill="#536A7E">credentials</text>
+<line x1="460" y1="282" x2="385" y2="340" stroke="#255C83" stroke-width="2"/>
+<polygon points="385.0,340.0 389.4,329.9 395.9,338.3" fill="#255C83"/>
+<text x="414" y="339" text-anchor="middle" font-family="Arial" font-size="17" font-weight="400" fill="#536A7E">auth status</text>
+<line x1="385" y1="360" x2="420" y2="360" stroke="#255C83" stroke-width="2"/>
+<line x1="420" y1="360" x2="420" y2="590" stroke="#255C83" stroke-width="2"/>
+<line x1="420" y1="590" x2="460" y2="590" stroke="#255C83" stroke-width="2"/>
+<polygon points="460.0,590.0 450.3,595.3 450.3,584.7" fill="#255C83"/>
+<text x="390" y="527" text-anchor="middle" font-family="Arial" font-size="17" font-weight="400" fill="#536A7E">search criteria</text>
+<line x1="460" y1="650" x2="405" y2="650" stroke="#255C83" stroke-width="2"/>
+<line x1="405" y1="650" x2="405" y2="390" stroke="#255C83" stroke-width="2"/>
+<line x1="405" y1="390" x2="385" y2="390" stroke="#255C83" stroke-width="2"/>
+<polygon points="385.0,390.0 394.7,384.7 394.7,395.3" fill="#255C83"/>
+<text x="345" y="677" text-anchor="middle" font-family="Arial" font-size="17" font-weight="400" fill="#536A7E">ranked options</text>
+<line x1="385" y1="275" x2="420" y2="275" stroke="#255C83" stroke-width="2"/>
+<line x1="420" y1="275" x2="420" y2="125" stroke="#255C83" stroke-width="2"/>
+<line x1="420" y1="125" x2="1040" y2="125" stroke="#255C83" stroke-width="2"/>
+<line x1="1040" y1="125" x2="1040" y2="185" stroke="#255C83" stroke-width="2"/>
+<polygon points="1040.0,185.0 1034.7,175.3 1045.3,175.3" fill="#255C83"/>
+<text x="910" y="125" text-anchor="middle" font-family="Arial" font-size="17" font-weight="400" fill="#536A7E">selected offer</text>
+<line x1="1660" y1="260" x2="1400" y2="260" stroke="#255C83" stroke-width="2"/>
+<polygon points="1400.0,260.0 1409.7,254.7 1409.7,265.3" fill="#255C83"/>
+<text x="1510" y="242" text-anchor="middle" font-family="Arial" font-size="17" font-weight="400" fill="#536A7E">offer response</text>
+<line x1="1400" y1="315" x2="1660" y2="315" stroke="#255C83" stroke-width="2"/>
+<polygon points="1660.0,315.0 1650.3,320.3 1650.3,309.7" fill="#255C83"/>
+<text x="1515" y="342" text-anchor="middle" font-family="Arial" font-size="17" font-weight="400" fill="#536A7E">offers / status</text>
+<line x1="1660" y1="335" x2="1590" y2="335" stroke="#255C83" stroke-width="2"/>
+<line x1="1590" y1="335" x2="1590" y2="610" stroke="#255C83" stroke-width="2"/>
+<line x1="1590" y1="610" x2="1400" y2="610" stroke="#255C83" stroke-width="2"/>
+<polygon points="1400.0,610.0 1409.7,604.7 1409.7,615.3" fill="#255C83"/>
+<text x="1505" y="527" text-anchor="middle" font-family="Arial" font-size="17" font-weight="400" fill="#536A7E">GPS / arrival</text>
+<line x1="385" y1="1150" x2="460" y2="950" stroke="#255C83" stroke-width="2"/>
+<polygon points="460.0,950.0 461.5,960.9 451.7,957.2" fill="#255C83"/>
+<text x="375" y="1037" text-anchor="middle" font-family="Arial" font-size="17" font-weight="400" fill="#536A7E">cash record</text>
+<line x1="460" y1="1000" x2="385" y2="1200" stroke="#255C83" stroke-width="2"/>
+<polygon points="385.0,1200.0 383.5,1189.1 393.3,1192.8" fill="#255C83"/>
+<text x="405" y="1132" text-anchor="middle" font-family="Arial" font-size="17" font-weight="400" fill="#536A7E">cash status</text>
+<line x1="1660" y1="730" x2="1400" y2="925" stroke="#255C83" stroke-width="2"/>
+<polygon points="1400.0,925.0 1404.6,915.0 1410.9,923.4" fill="#255C83"/>
+<text x="1545" y="807" text-anchor="middle" font-family="Arial" font-size="17" font-weight="400" fill="#536A7E">decisions</text>
+<line x1="1400" y1="965" x2="1660" y2="780" stroke="#255C83" stroke-width="2"/>
+<polygon points="1660.0,780.0 1655.2,789.9 1649.1,781.3" fill="#255C83"/>
+<text x="1540" y="957" text-anchor="middle" font-family="Arial" font-size="17" font-weight="400" fill="#536A7E">queues / reports</text>
+<line x1="1660" y1="1130" x2="1470" y2="1130" stroke="#255C83" stroke-width="2"/>
+<line x1="1470" y1="1130" x2="1470" y2="635" stroke="#255C83" stroke-width="2"/>
+<line x1="1470" y1="635" x2="1400" y2="635" stroke="#255C83" stroke-width="2"/>
+<polygon points="1400.0,635.0 1409.7,629.7 1409.7,640.3" fill="#255C83"/>
+<text x="1510" y="602" text-anchor="middle" font-family="Arial" font-size="17" font-weight="400" fill="#536A7E">map / location data</text>
+<line x1="1400" y1="970" x2="1540" y2="970" stroke="#255C83" stroke-width="2"/>
+<line x1="1540" y1="970" x2="1540" y2="1180" stroke="#255C83" stroke-width="2"/>
+<line x1="1540" y1="1180" x2="1660" y2="1180" stroke="#255C83" stroke-width="2"/>
+<polygon points="1660.0,1180.0 1650.3,1185.3 1650.3,1174.7" fill="#255C83"/>
+<text x="1550" y="1027" text-anchor="middle" font-family="Arial" font-size="17" font-weight="400" fill="#536A7E">notification requests</text>
+<line x1="820" y1="245" x2="1040" y2="245" stroke="#255C83" stroke-width="2"/>
+<polygon points="1040.0,245.0 1030.3,250.3 1030.3,239.7" fill="#255C83"/>
+<text x="930" y="222" text-anchor="middle" font-family="Arial" font-size="17" font-weight="400" fill="#536A7E">eligible identity</text>
+<line x1="820" y1="590" x2="1040" y2="590" stroke="#255C83" stroke-width="2"/>
+<polygon points="1040.0,590.0 1030.3,595.3 1030.3,584.7" fill="#255C83"/>
+<text x="920" y="567" text-anchor="middle" font-family="Arial" font-size="17" font-weight="400" fill="#536A7E">selected worker / criteria</text>
+<line x1="1220" y1="330" x2="1220" y2="375" stroke="#255C83" stroke-width="2"/>
+<polygon points="1220.0,375.0 1214.7,365.3 1225.3,365.3" fill="#255C83"/>
+<text x="1330" y="360" text-anchor="middle" font-family="Arial" font-size="17" font-weight="400" fill="#536A7E">booking records</text>
+<line x1="1220" y1="440" x2="1220" y2="505" stroke="#255C83" stroke-width="2"/>
+<polygon points="1220.0,505.0 1214.7,495.3 1225.3,495.3" fill="#255C83"/>
+<text x="1328" y="465" text-anchor="middle" font-family="Arial" font-size="17" font-weight="400" fill="#536A7E">accepted booking</text>
+<line x1="1220" y1="675" x2="1220" y2="720" stroke="#255C83" stroke-width="2"/>
+<polygon points="1220.0,720.0 1214.7,710.3 1225.3,710.3" fill="#255C83"/>
+<text x="1320" y="702" text-anchor="middle" font-family="Arial" font-size="17" font-weight="400" fill="#536A7E">GPS evidence</text>
+<line x1="1030" y1="765" x2="1000" y2="765" stroke="#255C83" stroke-width="2"/>
+<line x1="1000" y1="765" x2="1000" y2="935" stroke="#255C83" stroke-width="2"/>
+<line x1="1000" y1="935" x2="820" y2="935" stroke="#255C83" stroke-width="2"/>
+<polygon points="820.0,935.0 829.7,929.7 829.7,940.3" fill="#255C83"/>
+<text x="905" y="822" text-anchor="middle" font-family="Arial" font-size="17" font-weight="400" fill="#536A7E">completion state</text>
+<line x1="640" y1="330" x2="640" y2="375" stroke="#255C83" stroke-width="2"/>
+<polygon points="640.0,375.0 634.7,365.3 645.3,365.3" fill="#255C83"/>
+<text x="735" y="357" text-anchor="middle" font-family="Arial" font-size="17" font-weight="400" fill="#536A7E">account data</text>
+<line x1="640" y1="440" x2="640" y2="505" stroke="#255C83" stroke-width="2"/>
+<polygon points="640.0,505.0 634.7,495.3 645.3,495.3" fill="#255C83"/>
+<text x="730" y="467" text-anchor="middle" font-family="Arial" font-size="17" font-weight="400" fill="#536A7E">worker profile</text>
+<line x1="640" y1="675" x2="640" y2="850" stroke="#255C83" stroke-width="2"/>
+<polygon points="640.0,850.0 634.7,840.3 645.3,840.3" fill="#255C83"/>
+<text x="720" y="762" text-anchor="middle" font-family="Arial" font-size="17" font-weight="400" fill="#536A7E">recommendation context</text>
+<line x1="640" y1="1020" x2="640" y2="1065" stroke="#255C83" stroke-width="2"/>
+<polygon points="640.0,1065.0 634.7,1055.3 645.3,1055.3" fill="#255C83"/>
+<text x="740" y="1047" text-anchor="middle" font-family="Arial" font-size="17" font-weight="400" fill="#536A7E">cash / reviews</text>
+<line x1="1220" y1="1020" x2="1220" y2="1065" stroke="#255C83" stroke-width="2"/>
+<polygon points="1220.0,1065.0 1214.7,1055.3 1225.3,1055.3" fill="#255C83"/>
+<text x="1320" y="1047" text-anchor="middle" font-family="Arial" font-size="17" font-weight="400" fill="#536A7E">case / audit</text>
+<line x1="385" y1="390" x2="395" y2="390" stroke="#255C83" stroke-width="2"/>
+<line x1="395" y1="390" x2="395" y2="935" stroke="#255C83" stroke-width="2"/>
+<line x1="395" y1="935" x2="460" y2="935" stroke="#255C83" stroke-width="2"/>
+<polygon points="460.0,935.0 450.3,940.3 450.3,929.7" fill="#255C83"/>
+<text x="340" y="867" text-anchor="middle" font-family="Arial" font-size="17" font-weight="400" fill="#536A7E">cash response / review</text>
+<text x="45" y="1405" text-anchor="start" font-family="Arial" font-size="20" font-weight="400" fill="#536A7E">D1–D5 are logical groups of the verified MariaDB tables. External flow categories match Figure 9.</text>
+</svg>

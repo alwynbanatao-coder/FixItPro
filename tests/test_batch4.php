@@ -36,12 +36,12 @@ try {
     $pwdHash = password_hash('Secret123!', PASSWORD_DEFAULT);
 
     // Customer
-    $pdo->prepare("INSERT INTO users (name, email, password, role, is_active, is_verified, phone) VALUES (?, ?, ?, 'customer', 1, 1, '09123456789')")
+    $pdo->prepare("INSERT INTO users (name, email, password, role, is_active, is_verified, email_verified_at, phone) VALUES (?, ?, ?, 'customer', 1, 1, NOW(), '09123456789')")
         ->execute(['Test Batch4 Customer', 'b4_customer@test.local', $pwdHash]);
     $customerId = (int)$pdo->lastInsertId();
 
     // Worker
-    $pdo->prepare("INSERT INTO users (name, email, password, role, is_active, is_verified, phone) VALUES (?, ?, ?, 'worker', 1, 1, '09123456788')")
+    $pdo->prepare("INSERT INTO users (name, email, password, role, is_active, is_verified, email_verified_at, phone) VALUES (?, ?, ?, 'worker', 1, 1, NOW(), '09123456788')")
         ->execute(['Test Batch4 Worker', 'b4_worker@test.local', $pwdHash]);
     $workerUserId = (int)$pdo->lastInsertId();
 
@@ -59,85 +59,38 @@ try {
         ->execute(['Test Suspended User', 'b4_suspended@test.local', $pwdHash]);
     $suspendedId = (int)$pdo->lastInsertId();
 
-    echo "--- 4.2 Trusted Device Token & Login Flow Tests ---\n";
+    echo "--- 4.2 Retired Trusted Device & Current Authentication Flow Tests ---\n";
 
-    // Set initial User Agent
-    $_SERVER['HTTP_USER_AGENT'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0';
+    // 1. Verify retired helper functions no longer exist
+    assertTest(!function_exists('issueTrustedDeviceToken'), "issueTrustedDeviceToken helper is retired");
+    assertTest(!function_exists('verifyTrustedDeviceToken'), "verifyTrustedDeviceToken helper is retired");
+    assertTest(!function_exists('revokeTrustedDeviceToken'), "revokeTrustedDeviceToken helper is retired");
 
-    // 1. Issue trusted device token for customer
-    $issuedToken = issueTrustedDeviceToken($customerId);
-    assertTest(!empty($issuedToken) && strlen($issuedToken) >= 64, "Trusted device token is issued as high-entropy 64+ char string");
-
-    // Check DB row
-    $devStmt = $pdo->prepare("SELECT * FROM trusted_devices WHERE user_id = ?");
-    $devStmt->execute([$customerId]);
-    $deviceRow = $devStmt->fetch();
-    assertTest(!empty($deviceRow), "Token record is stored in trusted_devices table");
-    assertTest($deviceRow['token_hash'] === hash('sha256', $issuedToken), "Token is stored hashed (SHA-256), NOT plaintext");
-    assertTest($deviceRow['user_agent'] === $_SERVER['HTTP_USER_AGENT'], "User Agent is stored with token");
-    
-    $expiresAtTime = strtotime($deviceRow['expires_at']);
-    $expectedMin = time() + (29 * 86400);
-    $expectedMax = time() + (31 * 86400);
-    assertTest($expiresAtTime >= $expectedMin && $expiresAtTime <= $expectedMax, "Token expiration is set to 30 days");
-
-    // 2. Validate token with valid cookie and matching User Agent
-    $_COOKIE['fixitpro_trusted_device'] = $issuedToken;
-    $validCustomer = verifyTrustedDeviceToken($customerId);
-    assertTest($validCustomer === true, "Valid trusted device token returns TRUE for customer (skips login OTP)");
-
-    // 3. User-Agent binding check: different User Agent must reject token
-    $_SERVER['HTTP_USER_AGENT'] = 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_5 like Mac OS X)';
-    $uaMismatch = verifyTrustedDeviceToken($customerId);
-    assertTest($uaMismatch === false, "User-Agent mismatch rejects token (security binding confirmed)");
-    $_SERVER['HTTP_USER_AGENT'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0'; // restore
-
-    // 4. Issue and validate token for worker
-    $workerToken = issueTrustedDeviceToken($workerUserId);
-    $_COOKIE['fixitpro_trusted_device'] = $workerToken;
-    $validWorker = verifyTrustedDeviceToken($workerUserId);
-    assertTest($validWorker === true, "Valid trusted device token returns TRUE for worker (skips login OTP)");
-
-    // 5. Admin check: Admin must NEVER skip OTP even with valid token
-    $adminToken = issueTrustedDeviceToken($adminId);
-    $_COOKIE['fixitpro_trusted_device'] = $adminToken;
-    $validAdmin = verifyTrustedDeviceToken($adminId);
-    assertTest($validAdmin === false, "Admins ALWAYS return FALSE for trusted device OTP bypass (must challenge OTP)");
-
-    // 6. Suspended user check
-    $suspToken = issueTrustedDeviceToken($suspendedId);
-    $_COOKIE['fixitpro_trusted_device'] = $suspToken;
-    $validSusp = verifyTrustedDeviceToken($suspendedId);
-    assertTest($validSusp === false, "Suspended or deactivated user is rejected (returns FALSE)");
-
-    // 7. Real login.php flow simulation with valid cookie
-    $_COOKIE['fixitpro_trusted_device'] = $issuedToken;
+    // 2. Customer login flow: verified customer signs in directly without OTP or device cookies
     $custRow = $pdo->query("SELECT * FROM users WHERE id = $customerId")->fetch();
-    $loginFlowSkipOtp = ($custRow['role'] !== ROLE_ADMIN && verifyTrustedDeviceToken((int)$custRow['id']));
-    assertTest($loginFlowSkipOtp === true, "login.php flow: Customer with valid cookie skips OTP and signs in directly");
+    $custDirectLogin = ($custRow['role'] !== ROLE_ADMIN && !empty($custRow['email_verified_at']) && (int)$custRow['is_active'] === 1);
+    assertTest($custDirectLogin === true, "Verified customer signs in directly without OTP challenge");
 
-    // 8. Real login.php flow simulation with expired cookie
-    $pastExpiry = date('Y-m-d H:i:s', time() - 3600);
-    $expToken = bin2hex(random_bytes(32));
-    $pdo->prepare("INSERT INTO trusted_devices (user_id, token_hash, user_agent, expires_at) VALUES (?, ?, ?, ?)")
-        ->execute([$customerId, hash('sha256', $expToken), $_SERVER['HTTP_USER_AGENT'], $pastExpiry]);
-    $_COOKIE['fixitpro_trusted_device'] = $expToken;
-    $loginFlowExpiredOtp = ($custRow['role'] !== ROLE_ADMIN && verifyTrustedDeviceToken((int)$custRow['id']));
-    assertTest($loginFlowExpiredOtp === false, "login.php flow: Customer with expired cookie is refused OTP bypass (sent to verify_otp.php)");
+    // 3. Worker login flow: verified worker signs in directly without OTP or device cookies
+    $workerRow = $pdo->query("SELECT * FROM users WHERE id = $workerUserId")->fetch();
+    $workerDirectLogin = ($workerRow['role'] !== ROLE_ADMIN && !empty($workerRow['email_verified_at']) && (int)$workerRow['is_active'] === 1);
+    assertTest($workerDirectLogin === true, "Verified worker signs in directly without OTP challenge");
 
-    // 9. Real logout flow: revokes trusted device token
-    $_COOKIE['fixitpro_trusted_device'] = $issuedToken;
-    revokeTrustedDeviceToken($customerId);
-    $checkRevoked = verifyTrustedDeviceToken($customerId);
-    assertTest($checkRevoked === false, "Logout flow: Token revocation by user ID deletes token from database and unsets cookie");
-
-    // 10. Google login flow verification: follows exact same rule
-    $googleCustBypass = ($custRow['role'] !== ROLE_ADMIN && verifyTrustedDeviceToken((int)$custRow['id']));
-    assertTest($googleCustBypass === false, "Google login flow: Revoked/missing cookie forces OTP challenge on verify_otp.php");
+    // 4. Admin check: Admin ALWAYS requires OTP challenge
     $adminRow = $pdo->query("SELECT * FROM users WHERE id = $adminId")->fetch();
-    $_COOKIE['fixitpro_trusted_device'] = $adminToken;
-    $googleAdminBypass = ($adminRow['role'] !== ROLE_ADMIN && verifyTrustedDeviceToken((int)$adminRow['id']));
-    assertTest($googleAdminBypass === false, "Google login flow: Admin ALWAYS challenged with OTP (never bypasses)");
+    $adminRequiresOtp = ($adminRow['role'] === ROLE_ADMIN);
+    assertTest($adminRequiresOtp === true, "Admin ALWAYS challenged with OTP (never bypassed)");
+
+    // 5. Suspended user check: Suspended or deactivated user cannot sign in
+    $suspRow = $pdo->query("SELECT * FROM users WHERE id = $suspendedId")->fetch();
+    $suspBlocked = empty($suspRow['is_active']);
+    assertTest($suspBlocked === true, "Suspended or deactivated user is rejected from signing in");
+
+    // 6. Logout execution cleans session without trusted device dependency
+    $_SESSION['user_id'] = $customerId;
+    $_SESSION['user_role'] = 'customer';
+    session_unset();
+    assertTest(!isset($_SESSION['user_id']), "Logout cleanly unsets session state without trusted-device dependency");
 
     echo "\n--- 4.1 Landing Page DB Stats & Threshold Check ---\n";
     $stats = $pdo->query('

@@ -1,72 +1,46 @@
 <?php
 require_once __DIR__ . '/includes/auth.php';
 redirectIfLoggedIn();
-
-$pdo = getDB();
-$token = $_GET['token'] ?? '';
-$error = '';
-
-$resetRecord = null;
-if ($token !== '') {
-    $tokenHash = hash('sha256', $token);
-    $stmt = $pdo->prepare('SELECT pr.*, u.id AS user_id, u.email, u.name FROM password_resets pr JOIN users u ON u.id = pr.user_id WHERE pr.token_hash = ? AND pr.used = 0 AND pr.expires_at > NOW() LIMIT 1');
-    $stmt->execute([$tokenHash]);
-    $resetRecord = $stmt->fetch();
-}
-
+$pdo=getDB();$token=is_string($_GET['token']??null)?$_GET['token']:'';$error='';$resetRecord=null;
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verifyCsrf();
-    $token = $_POST['token'] ?? '';
-    $newPassword = $_POST['new_password'] ?? '';
-    $confirmPassword = $_POST['confirm_password'] ?? '';
-
-    if ($token === '') {
-        $error = 'Missing reset token.';
-    } elseif (strlen($newPassword) < 6) {
-        $error = 'Password must be at least 6 characters.';
-    } elseif ($newPassword !== $confirmPassword) {
-        $error = 'Passwords do not match.';
-    } else {
-        $tokenHash = hash('sha256', $token);
-        $stmt = $pdo->prepare('SELECT pr.*, u.id AS user_id, u.email, u.name FROM password_resets pr JOIN users u ON u.id = pr.user_id WHERE pr.token_hash = ? AND pr.used = 0 AND pr.expires_at > NOW() LIMIT 1');
-        $stmt->execute([$tokenHash]);
-        $resetRecord = $stmt->fetch();
-
-        if (!$resetRecord) {
-            $error = 'This reset link is invalid or expired.';
-        } else {
-            $newHash = password_hash($newPassword, PASSWORD_DEFAULT);
-            $pdo->prepare('UPDATE users SET password = ? WHERE id = ?')->execute([$newHash, $resetRecord['user_id']]);
-            revokeTrustedDeviceToken((int)$resetRecord['user_id']);
-            $pdo->prepare('UPDATE password_resets SET used = 1 WHERE user_id = ? AND used = 0 AND expires_at > NOW()')->execute([$resetRecord['user_id']]);
-            flash('success', 'Your password has been reset. Please sign in.');
-            redirect('/login.php');
-        }
+    $token=is_string($_POST['token']??null)?$_POST['token']:'';
+    $password=is_string($_POST['new_password']??null)?$_POST['new_password']:'';
+    $confirm=is_string($_POST['confirm_password']??null)?$_POST['confirm_password']:'';
+    try {
+        if($password!==$confirm)throw new InvalidArgumentException('Passwords do not match.');
+        consumeAccountToken($pdo,$token,'reset',$password);
+        clearAuthChallenge();
+        flash('success','Your password has been reset. Please sign in.');
+        redirect('/login.php');
+    } catch(Throwable $exception) {
+        $error=$exception instanceof DomainException||$exception instanceof InvalidArgumentException?$exception->getMessage():'Could not reset your password. Please try again.';
+        if(!$exception instanceof DomainException&&!$exception instanceof InvalidArgumentException)error_log('Password reset transaction failed.');
     }
 }
-
+if(preg_match('/^[a-f0-9]{64}$/D',$token)) {
+    $q=$pdo->prepare('SELECT pr.id FROM password_resets pr JOIN users u ON u.id=pr.user_id WHERE pr.token_hash=? AND pr.used=0 AND pr.expires_at>NOW() AND u.is_active=1 LIMIT 1');
+    $q->execute([hash('sha256',$token)]);$resetRecord=$q->fetch();
+}
 $pageTitle = 'Reset Password';
 include __DIR__ . '/includes/header.php';
 ?>
 
-<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:5rem 1.5rem 2rem;position:relative;overflow:hidden">
-  <div class="hero-bg" style="position:fixed">
-    <div class="hero-orb hero-orb-1" style="opacity:.08"></div>
-    <div class="hero-orb hero-orb-2" style="opacity:.08"></div>
-  </div>
-
-  <div style="width:100%;max-width:440px;position:relative;z-index:1">
-    <div class="text-center mb-3">
-      <a href="<?= BASE_URL ?>/" class="nav-logo" style="display:inline-flex;justify-content:center;margin-bottom:1.5rem">
-        <img src="<?= BASE_URL ?>/assets/uploads/FixitProLogo-removebg-preview.png" alt="FixItPro" style="height: 80px; width: auto; object-fit: contain;">
-      </a>
-      <h1 style="font-size:1.75rem">Create a new password</h1>
-      <p style="margin-top:.375rem">Choose a strong password for your account.</p>
+<main class="auth-secondary" id="main-content" tabindex="-1">
+  <aside class="auth-secondary-brand" aria-label="Account recovery">
+    <a href="<?= BASE_URL ?>/"><img src="<?= BASE_URL ?>/assets/uploads/FixitProLogo-removebg-preview.png" alt="FixItPro" class="brand-logo"></a>
+    <h2>A fresh start for your account.</h2>
+    <p>Choose a new password to protect your FixItPro account.</p>
+  </aside>
+  <div class="auth-secondary-body">
+    <div class="auth-intro">
+      <h1>Create a new password</h1>
+      <p>Choose a strong password for your account.</p>
     </div>
 
     <div class="card">
       <?php if ($error): ?>
-      <div class="alert alert-danger"><?= e($error) ?></div>
+      <div class="alert alert-danger" role="alert"><?= e($error) ?></div>
       <?php endif; ?>
 
       <?php if (!$resetRecord): ?>
@@ -82,12 +56,12 @@ include __DIR__ . '/includes/header.php';
 
         <div class="form-group">
           <label for="new_password">New Password</label>
-          <input id="new_password" type="password" name="new_password" class="form-control" placeholder="Minimum 6 characters" required>
+          <div class="auth-password-field"><input id="new_password" type="password" name="new_password" class="form-control" placeholder="Minimum 8 characters" minlength="8" required autocomplete="new-password"><button type="button" class="password-toggle-btn" aria-label="Show new password" aria-controls="new_password" aria-pressed="false" onclick="toggleRecoveryPassword('new_password', this)"><?= svgIcon('eye', 18) ?></button></div>
         </div>
 
         <div class="form-group">
           <label for="confirm_password">Confirm Password</label>
-          <input id="confirm_password" type="password" name="confirm_password" class="form-control" placeholder="Repeat your new password" required>
+          <div class="auth-password-field"><input id="confirm_password" type="password" name="confirm_password" class="form-control" placeholder="Repeat your new password" required autocomplete="new-password"><button type="button" class="password-toggle-btn" aria-label="Show confirmation password" aria-controls="confirm_password" aria-pressed="false" onclick="toggleRecoveryPassword('confirm_password', this)"><?= svgIcon('eye', 18) ?></button></div>
         </div>
 
         <button type="submit" class="btn btn-primary btn-full btn-lg">Reset password</button>
@@ -95,6 +69,16 @@ include __DIR__ . '/includes/header.php';
       <?php endif; ?>
     </div>
   </div>
-</div>
+</main>
+<script>
+function toggleRecoveryPassword(id, button) {
+  const input = document.getElementById(id);
+  if (!input) return;
+  const showing = input.type === 'password';
+  input.type = showing ? 'text' : 'password';
+  button.setAttribute('aria-pressed', String(showing));
+  button.setAttribute('aria-label', (showing ? 'Hide ' : 'Show ') + (id === 'new_password' ? 'new password' : 'confirmation password'));
+}
+</script>
 
 <?php include __DIR__ . '/includes/footer.php'; ?>

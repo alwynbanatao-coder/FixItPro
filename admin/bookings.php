@@ -1,178 +1,209 @@
 <?php
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/audit.php';
+require_once __DIR__ . '/../includes/booking_errors.php';
+require_once __DIR__ . '/../includes/booking_cancellation_view.php';
+require_once __DIR__ . '/../includes/payment_acknowledgment_view.php';
+require_once __DIR__ . '/../includes/classes/AppointmentValidator.php';
 requireLogin(ROLE_ADMIN);
 $pdo = getDB();
+$cancellationInstalled = BookingCancellation::installed($pdo);
+$policyAcknowledgmentsInstalled = (int)$pdo->query("SELECT COUNT(*) FROM information_schema.TABLES
+    WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='booking_policy_acknowledgments'")->fetchColumn() === 1;
 
-$statusFilter = $_GET['status'] ?? '';
-$search = trim($_GET['q'] ?? '');
+$statusFilter = is_string($_GET['status'] ?? null) ? $_GET['status'] : '';
+$allowedPaymentFilters = ['', 'confirmed', 'pending_customer', 'not_received', 'disputed', 'unrecorded'];
+$paymentFilter = (is_string($_GET['payment_status'] ?? null) && in_array($_GET['payment_status'], $allowedPaymentFilters, true)) ? $_GET['payment_status'] : '';
+$paymentInstalled = PaymentAcknowledgmentService::installed($pdo);
+$paymentSummary = PaymentAcknowledgmentService::getAdminPaymentSummary($pdo);
+$search = is_string($_GET['q'] ?? null) ? trim($_GET['q']) : '';
 $page = max(1,(int)($_GET['page']??1));
-$limit = ITEMS_PER_PAGE; $offset = ($page-1)*$limit;
+$limit = min(10, ITEMS_PER_PAGE); $offset = ($page-1)*$limit;
 
-// ── Handle Overtime Confirmation POST ────────────────────────
+// Old bookmarked or stale forms must not process billing approvals.
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'confirm_overtime_price') {
     verifyCsrf();
-    require_once __DIR__ . '/../includes/overtime_approval.php';
-    try {
-        $approval = approveOvertimeBilling($pdo, (int)$_SESSION['user_id'], $_POST);
-        flash('success', 'Overtime billing confirmed for Booking #' . $approval['booking_id'] . ' at ₱' . number_format($approval['price'], 2));
-    } catch (Throwable $exception) {
-        if ($exception instanceof InvalidArgumentException || ($exception instanceof RuntimeException && !$exception instanceof PDOException)) {
-            flash('error', $exception->getMessage());
-        } else {
-            error_log('Overtime billing approval failed: ' . $exception->getMessage());
-            flash('error', 'Could not confirm billing. Please refresh and try again.');
-        }
-    }
-    redirect('/admin/bookings.php' . ($statusFilter ? '?status=' . urlencode($statusFilter) : ''));
+    http_response_code(410);
+    exit('Overtime billing approval is no longer available.');
 }
 
-// ── Overtime count ───────────────────────────────────────────
-$overtimeCount = (int)$pdo->query("SELECT COUNT(*) FROM bookings WHERE requires_admin_review = 1")->fetchColumn();
-
-$where = '1'; $params = [];
-if ($statusFilter === 'overtime_review') {
-    $where .= ' AND b.requires_admin_review = 1';
-} elseif ($statusFilter) {
+$where = '1=1'; $params = [];
+if ($statusFilter) {
     $where .= ' AND b.status=?';
     $params[] = $statusFilter;
 }
+if ($paymentInstalled && $paymentFilter !== '') {
+    if ($paymentFilter === 'unrecorded') {
+        $where .= " AND b.status = 'completed' AND pa.id IS NULL";
+    } else {
+        $where .= ' AND pa.status=?';
+        $params[] = $paymentFilter;
+    }
+}
 if ($search) {
-    $where .= ' AND (cu.name LIKE ? OR wu.name LIKE ?)';
+    $where .= ' AND (cu.name LIKE ? OR wu.name LIKE ? OR CAST(b.id AS CHAR) = ?)';
     $params[] = "%$search%";
     $params[] = "%$search%";
+    $params[] = $search;
 }
 
-$countStmt = $pdo->prepare("SELECT COUNT(*) FROM bookings b JOIN users cu ON b.customer_id=cu.id JOIN users wu ON b.worker_id=wu.id WHERE $where");
+$paymentJoin = $paymentInstalled
+    ? ' LEFT JOIN booking_payment_acknowledgments pa ON pa.booking_id=b.id LEFT JOIN complaints pc ON pc.id=pa.complaint_id '
+    : ' ';
+$paymentSelect = $paymentInstalled
+    ? ', pa.id AS payment_id, pa.status AS payment_status, pa.reported_amount, pa.confirmed_amount, pa.worker_note AS payment_note, pa.version AS payment_version, pa.worker_submitted_at, pa.customer_responded_at, pa.complaint_id AS payment_complaint_id, pc.status AS payment_complaint_status'
+    : '';
+$cancellationSelect = $cancellationInstalled
+    ? ', (SELECT cc.id FROM booking_cancellation_cases cc WHERE cc.active_booking_id = b.id LIMIT 1) AS active_cancellation_case_id'
+    : ', NULL AS active_cancellation_case_id';
+
+$countStmt = $pdo->prepare("SELECT COUNT(*) FROM bookings b JOIN users cu ON b.customer_id=cu.id JOIN users wu ON b.worker_id=wu.id{$paymentJoin}WHERE $where");
 $countStmt->execute($params);
 $totalCount = (int)$countStmt->fetchColumn();
 $totalPages = ceil($totalCount/$limit);
 
 $stmt = $pdo->prepare("
-    SELECT b.*, c.name AS service, c.icon, cu.name AS customer, wu.name AS worker, wp.hourly_rate
+    SELECT b.*, " . BookingPricing::serviceScopeSql('b', 'c') . " AS service, c.icon,
+           " . BookingPricing::displayTotalSql('b') . " AS display_total,
+           EXISTS(SELECT 1 FROM booking_quotations bq WHERE bq.booking_id = b.id) AS has_quotations,
+           q.estimated_duration_minutes,
+           cu.name AS customer, wu.name AS worker, b.hourly_rate_snapshot AS hourly_rate,
+           (SELECT c2.id FROM complaints c2 WHERE c2.booking_id = b.id ORDER BY FIELD(c2.status,'open','under_review','upheld','resolved','not_upheld','dismissed'), c2.id DESC LIMIT 1) AS linked_complaint_id{$paymentSelect}{$cancellationSelect}
     FROM bookings b
-    JOIN categories c ON b.category_id=c.id
+    LEFT JOIN categories c ON b.category_id=c.id
+    LEFT JOIN booking_quotations q ON q.id=b.accepted_quotation_id
     JOIN users cu ON b.customer_id=cu.id
     JOIN users wu ON b.worker_id=wu.id
-    LEFT JOIN worker_profiles wp ON wp.user_id=b.worker_id
-    WHERE $where ORDER BY b.created_at DESC LIMIT $limit OFFSET $offset
+    LEFT JOIN worker_profiles wp ON wp.user_id=b.worker_id{$paymentJoin}WHERE $where ORDER BY b.created_at DESC LIMIT $limit OFFSET $offset
 ");
 $stmt->execute($params);
 $bookings = $stmt->fetchAll();
 
-$arrivalRequestsStmt = $pdo->prepare("
-    SELECT ar.id AS request_id, ar.booking_id, ar.reason, ar.gps_failure_details, ar.requested_at,
-           b.status, b.scheduled_at, b.address, cu.name AS customer, wu.name AS worker
-    FROM booking_arrival_requests ar
-    JOIN bookings b ON b.id=ar.booking_id
-    JOIN users cu ON cu.id=b.customer_id
-    JOIN users wu ON wu.id=b.worker_id
-    WHERE ar.status='pending'
-    ORDER BY ar.requested_at ASC
-");
-$arrivalRequestsStmt->execute();
-$arrivalRequests = $arrivalRequestsStmt->fetchAll();
+$policyCustomerReceipts = [];
+$policyWorkerReceipts = [];
+if ($bookings && $policyAcknowledgmentsInstalled) {
+    $policyBookingIds = array_map(static fn($row) => (int)$row['id'], $bookings);
+    $policyWorkerIds = array_values(array_unique(array_map(static fn($row) => (int)$row['worker_id'], $bookings)));
+    $bookingMarks = implode(',', array_fill(0, count($policyBookingIds), '?'));
+    $workerMarks = implode(',', array_fill(0, count($policyWorkerIds), '?'));
+    $receiptStmt = $pdo->prepare("SELECT booking_id,user_id,actor_role,policy_version,accepted_at
+        FROM booking_policy_acknowledgments
+        WHERE (actor_role='customer' AND booking_id IN ($bookingMarks))
+           OR (actor_role='worker' AND user_id IN ($workerMarks))");
+    $receiptStmt->execute(array_merge($policyBookingIds, $policyWorkerIds));
+    foreach ($receiptStmt->fetchAll(PDO::FETCH_ASSOC) as $receipt) {
+        if ($receipt['actor_role'] === 'customer') {
+            $policyCustomerReceipts[(int)$receipt['booking_id']][(string)$receipt['policy_version']] = (string)$receipt['accepted_at'];
+        } else {
+            $policyWorkerReceipts[(int)$receipt['user_id']][(string)$receipt['policy_version']] = (string)$receipt['accepted_at'];
+        }
+    }
+}
+$formatPolicyReceipt = static function (?string $value): string {
+    if ($value === null || $value === '') return 'Not recorded';
+    return (new DateTimeImmutable($value, new DateTimeZone('UTC')))
+        ->setTimezone(new DateTimeZone('Asia/Manila'))->format('M j, Y g:i A') . ' Asia/Manila';
+};
+
+$bookingHistoryById = [];
+if ($bookings) {
+    $bookingIds = array_map(static fn($row) => (int)$row['id'], $bookings);
+    $marks = implode(',', array_fill(0, count($bookingIds), '?'));
+    $historyStmt = $pdo->prepare("SELECT booking_id, from_status, to_status, actor_role, reason, created_at
+        FROM booking_status_history WHERE booking_id IN ($marks) ORDER BY id ASC");
+    $historyStmt->execute($bookingIds);
+    foreach ($historyStmt->fetchAll(PDO::FETCH_ASSOC) as $history) {
+        $bookingHistoryById[(int)$history['booking_id']][] = $history;
+    }
+}
+
+$schedulePreferencesByBooking = [];
+if ($bookings && AppointmentValidator::schedulingPreferencesEnabled($pdo)) {
+    $bookingIds = array_map(static fn($row) => (int)$row['id'], $bookings);
+    $marks = implode(',', array_fill(0, count($bookingIds), '?'));
+    $scheduleStmt = $pdo->prepare("SELECT * FROM booking_scheduling_preferences WHERE booking_id IN ($marks)");
+    $scheduleStmt->execute($bookingIds);
+    foreach ($scheduleStmt->fetchAll(PDO::FETCH_ASSOC) as $preference) {
+        $schedulePreferencesByBooking[(int)$preference['booking_id']] = $preference;
+    }
+}
+
+$paymentEventsByBooking = [];
+if ($paymentInstalled && $bookings) {
+    $bIds = array_map(static fn($row) => (int)$row['id'], $bookings);
+    $ph = implode(',', array_fill(0, count($bIds), '?'));
+    $evStmt = $pdo->prepare("SELECT booking_id, actor_role, event_type, new_status, new_amount, record_version, note, created_at FROM booking_payment_events WHERE booking_id IN ($ph) ORDER BY id DESC");
+    $evStmt->execute($bIds);
+    foreach ($evStmt->fetchAll(PDO::FETCH_ASSOC) as $ev) {
+        $paymentEventsByBooking[(int)$ev['booking_id']][] = $ev;
+    }
+}
 
 $pageTitle = 'Bookings';
 include __DIR__ . '/../includes/header.php';
 ?>
 
-<script>
-window.currentRate = 0;
-window.openOvertimeModal = function(booking) {
-    document.getElementById('modalBookingId').value = booking.id;
-    document.getElementById('modalBookingNum').innerText = booking.id;
-    document.getElementById('modalCustomer').innerText = booking.customer;
-    document.getElementById('modalWorker').innerText = booking.worker;
-    document.getElementById('modalStartedAt').innerText = booking.started_at || 'N/A';
-    document.getElementById('modalCompletedAt').innerText = booking.completed_at || 'N/A';
-    
-    window.currentRate = parseFloat(booking.hourly_rate || 350.00);
-    document.getElementById('modalHourlyRate').innerText = window.currentRate.toFixed(2);
-
-    let actualHours = 0;
-    if (booking.started_at && booking.completed_at) {
-        let diff = (new Date(booking.completed_at) - new Date(booking.started_at)) / 3600000;
-        actualHours = Math.max(0.1, diff);
-    }
-    document.getElementById('modalActualHours').innerText = actualHours.toFixed(1);
-
-    // Default to capped 8.0 hours
-    let defaultHours = 8.0;
-    document.getElementById('modalHoursInput').value = defaultHours;
-    document.getElementById('modalPriceInput').value = (defaultHours * window.currentRate).toFixed(2);
-    document.getElementById('modalNotes').value = `Overtime review: actual duration was ${actualHours.toFixed(1)} hrs. Confirmed ${defaultHours} billable hours at ₱${window.currentRate.toFixed(2)}/hr.`;
-
-    document.getElementById('overtimeModal').style.display = 'flex';
-};
-
-window.recalcPrice = function() {
-    let hrs = parseFloat(document.getElementById('modalHoursInput').value) || 0;
-    document.getElementById('modalPriceInput').value = (hrs * window.currentRate).toFixed(2);
-};
-
-window.closeOvertimeModal = function() {
-    document.getElementById('overtimeModal').style.display = 'none';
-};
-</script>
-
+<?php require_once __DIR__.'/../includes/classes/QuotationRequestService.php';if(QuotationRequestService::enabled($pdo)): ?><p><a class="btn btn-ghost btn-sm" style="border:1px solid var(--border);" href="<?= e(BASE_URL) ?>/quotation_requests.php">Specific-service requests and quotations</a></p><?php endif ?>
 <div class="page-header">
-  <div><h1>Booking Monitor</h1><p>Track all platform bookings in real-time and review overtime billing.</p></div>
+  <div><h1>Booking Monitor</h1><p>Track platform bookings, cash payment acknowledgments, and active disputes.</p></div>
 </div>
 
-<?php if ($arrivalRequests): ?>
-<section class="card" style="margin-bottom:1.5rem">
-  <h2>Manual Arrival Requests</h2>
-  <p>Approve only when customer confirmation is unavailable and independent supporting evidence is recorded. Approval is never labelled GPS-verified.</p>
-  <?php foreach ($arrivalRequests as $request): ?>
-  <div style="border-top:1px solid var(--border);padding:1rem 0">
-    <strong>Booking #<?= (int)$request['booking_id'] ?> · <?= e($request['worker']) ?> → <?= e($request['customer']) ?></strong>
-    <div style="font-size:.85rem;color:var(--text-secondary);margin:.4rem 0">
-      <div>State: <?= e($request['status']) ?> · Scheduled: <?= e($request['scheduled_at']) ?></div>
-      <div>Reason: <?= e($request['reason']) ?></div>
-      <div>GPS failure: <?= e($request['gps_failure_details']) ?></div>
-    </div>
-    <?php if ($request['status'] === 'accepted'): ?>
-    <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.5rem;max-width:720px">
-      <input type="hidden" name="action" value="approve_manual_arrival">
-      <input type="hidden" name="id" value="<?= (int)$request['booking_id'] ?>">
-      <input type="hidden" name="request_id" value="<?= (int)$request['request_id'] ?>">
-      <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
-      <label>Why customer confirmation could not be obtained
-        <textarea name="resolution_reason" class="form-control" rows="2" required minlength="10"></textarea>
-      </label>
-      <label>Independent evidence supporting arrival
-        <textarea name="independent_evidence" class="form-control" rows="2" required minlength="10"></textarea>
-      </label>
-      <button type="submit" class="btn btn-primary" data-confirm="Approve manual arrival? This will end precise live tracking and will not mark GPS verification.">Approve manual arrival</button>
-    </form>
-    <?php endif; ?>
-  </div>
-  <?php endforeach; ?>
-</section>
+<?php $errorFlash = getFlash('error'); if ($errorFlash): ?><div class="alert alert-danger alert-persistent" role="alert"><?= e($errorFlash) ?></div><?php endif; ?>
+<?php $successFlash = getFlash('success'); if ($successFlash): ?><div class="alert alert-success" role="status"><?= e($successFlash) ?></div><?php endif; ?>
+
+<?php if ($paymentInstalled): ?>
+<div class="admin-payment-summary-strip" aria-label="Worker cash payment acknowledgment summary">
+  <a href="?payment_status=confirmed&status=completed" class="admin-payment-stat" style="text-decoration:none;<?= $paymentFilter==='confirmed' ? 'border-color:var(--color-primary);' : '' ?>">
+    <span class="admin-payment-stat-label">Mutually Acknowledged Cash</span>
+    <span class="admin-payment-stat-value">₱<?= number_format($paymentSummary['confirmed_total'], 2) ?></span>
+    <span class="admin-payment-stat-sub"><?= (int)$paymentSummary['confirmed_count'] ?> confirmed cash payments (paid directly to workers)</span>
+  </a>
+  <a href="?payment_status=pending_customer&status=completed" class="admin-payment-stat" style="text-decoration:none;<?= $paymentFilter==='pending_customer' ? 'border-color:var(--color-primary);' : '' ?>">
+    <span class="admin-payment-stat-label">Pending Customer Ack</span>
+    <span class="admin-payment-stat-value">₱<?= number_format($paymentSummary['pending_total'], 2) ?></span>
+    <span class="admin-payment-stat-sub"><?= (int)$paymentSummary['pending_count'] ?> reported, awaiting customer response</span>
+  </a>
+  <a href="?payment_status=not_received&status=completed" class="admin-payment-stat" style="text-decoration:none;<?= $paymentFilter==='not_received' ? 'border-color:var(--color-primary);' : '' ?>">
+    <span class="admin-payment-stat-label">Marked Not Received</span>
+    <span class="admin-payment-stat-value"><?= (int)$paymentSummary['not_received_count'] ?></span>
+    <span class="admin-payment-stat-sub">completed jobs without cash collected yet</span>
+  </a>
+  <a href="?payment_status=disputed&status=completed" class="admin-payment-stat" style="text-decoration:none;<?= $paymentFilter==='disputed' ? 'border-color:var(--color-primary);' : '' ?>">
+    <span class="admin-payment-stat-label">Disputed Cash Records</span>
+    <span class="admin-payment-stat-value"><?= (int)$paymentSummary['disputed_count'] ?></span>
+    <span class="admin-payment-stat-sub">reviewed via existing Complaints queue</span>
+  </a>
+</div>
 <?php endif; ?>
 
 <!-- Status Pills -->
-<div style="display:flex;gap:.5rem;flex-wrap:wrap;margin-bottom:1.5rem;align-items:center;">
-  <?php foreach (['','pending','accepted','arrived','overdue','completed','cancelled'] as $s): ?>
-  <a href="?status=<?= $s ?>" class="btn btn-sm <?= $statusFilter===$s?'btn-primary':'btn-ghost' ?>">
+<div class="admin-status-filterbar" aria-label="Booking status filters">
+  <?php foreach (['','pending','quotation_pending','accepted','reschedule_requested','arrived','in_progress','overdue','completed','cancelled','expired','declined','ended_early','unavailable_conflict'] as $s): ?>
+  <a href="?<?= e(http_build_query(['status' => $s, 'payment_status' => $paymentFilter, 'q' => $search])) ?>" class="btn btn-sm <?= $statusFilter===$s?'btn-primary':'btn-ghost' ?>">
     <?= $s ? ucwords(str_replace('_', ' ', $s)) : 'All' ?>
   </a>
   <?php endforeach; ?>
-  <a href="?status=overtime_review" class="btn btn-sm <?= $statusFilter==='overtime_review'?'btn-primary':'btn-ghost' ?>" style="display:inline-flex;align-items:center;gap:6px;">
-    Overtime Review
-    <?php if ($overtimeCount > 0): ?>
-      <span class="badge" style="background:#EF4444;color:#fff;font-size:0.65rem;padding:2px 6px;"><?= $overtimeCount ?></span>
-    <?php endif; ?>
-  </a>
-  <form method="GET" style="margin-left:auto;display:flex;gap:.5rem">
+</div>
+<div class="admin-booking-searchbar"><form method="GET" class="admin-filterbar">
     <input type="hidden" name="status" value="<?= e($statusFilter) ?>">
-    <input type="text" name="q" class="form-control" style="max-width:220px" placeholder="Search customer/worker…" value="<?= e($search) ?>">
+    <?php if ($paymentInstalled): ?>
+    <label class="sr-only" for="admin-booking-payment-status">Filter by cash payment status</label>
+    <select id="admin-booking-payment-status" name="payment_status" class="form-control" style="max-width:205px">
+      <option value="" <?= $paymentFilter===''?'selected':'' ?>>All payment states</option>
+      <option value="confirmed" <?= $paymentFilter==='confirmed'?'selected':'' ?>>Mutually Acknowledged</option>
+      <option value="pending_customer" <?= $paymentFilter==='pending_customer'?'selected':'' ?>>Awaiting Customer</option>
+      <option value="not_received" <?= $paymentFilter==='not_received'?'selected':'' ?>>Not Yet Received</option>
+      <option value="disputed" <?= $paymentFilter==='disputed'?'selected':'' ?>>Disputed</option>
+      <option value="unrecorded" <?= $paymentFilter==='unrecorded'?'selected':'' ?>>Not Recorded (Completed)</option>
+    </select>
+    <?php endif; ?>
+    <label class="sr-only" for="admin-booking-search">Search customer or worker</label>
+    <input id="admin-booking-search" type="text" name="q" class="form-control" style="max-width:220px" placeholder="Search customer/worker…" value="<?= e($search) ?>">
     <button type="submit" class="btn btn-primary btn-sm">Go</button>
   </form>
 </div>
 
-<div class="table-wrapper">
+<div class="table-wrapper admin-booking-table">
   <div class="table-header">
     <h3>Bookings <span class="badge badge-neutral"><?= $totalCount ?></span></h3>
   </div>
@@ -181,19 +212,17 @@ window.closeOvertimeModal = function() {
       <tr>
         <th>#</th>
         <th>Service</th>
-        <th>Customer</th>
-        <th>Worker</th>
+        <th>Participants</th>
         <th>Scheduled</th>
         <th>Status</th>
-        <th>Duration</th>
-        <th>Price</th>
+        <th>Terms &amp; cash</th>
         <th>Actions</th>
       </tr>
     </thead>
     <tbody>
       <?php if (empty($bookings)): ?>
       <tr>
-        <td colspan="9" style="text-align:center;padding:2rem;color:var(--text-muted)">No bookings found matching criteria.</td>
+        <td colspan="7" style="text-align:center;padding:2rem;color:var(--text-muted)">No bookings found matching criteria.</td>
       </tr>
       <?php endif; ?>
       <?php foreach ($bookings as $b): 
@@ -203,50 +232,181 @@ window.closeOvertimeModal = function() {
         }
       ?>
       <tr>
-        <td style="color:var(--text-muted);font-size:.8rem">#<?= $b['id'] ?></td>
+        <td style="color:var(--text-muted);font-size:.875rem;font-variant-numeric:tabular-nums">#<?= $b['id'] ?></td>
         <td><span style="display:inline-flex;align-items:center;gap:6px;"><?= getCategoryIconSvg($b['icon'] ?? $b['service'], 16) ?> <?= e($b['service']) ?></span></td>
-        <td style="font-size:.875rem"><?= e($b['customer']) ?></td>
-        <td style="font-size:.875rem"><?= e($b['worker']) ?></td>
-        <td style="font-size:.8rem"><?= date('M d, Y g:i A', strtotime($b['scheduled_at'])) ?></td>
+        <td class="admin-booking-participants"><div><small>Customer</small> <a href="<?= BASE_URL ?>/admin/users.php?q=<?= urlencode((string)$b['customer']) ?>"><?= e($b['customer']) ?></a></div><div><small>Worker</small> <a href="<?= BASE_URL ?>/admin/users.php?q=<?= urlencode((string)$b['worker']) ?>"><?= e($b['worker']) ?></a></div></td>
+        <td style="font-size:0.875rem"><?= date('M d, Y g:i A', strtotime($b['scheduled_at'])) ?></td>
         <td>
           <span data-status="<?= $b['status'] ?>"><?= ucwords(str_replace('_', ' ', $b['status'])) ?></span>
-          <?php if (!empty($b['requires_admin_review'])): ?>
-            <span class="badge" style="background:rgba(245,158,11,0.2);color:#D97706;border:1px solid #F59E0B;font-size:0.68rem;display:inline-block;margin-top:3px;">Overtime Flagged (&gt;12h)</span>
-          <?php endif; ?>
+          <?php if (!empty($b['requires_admin_review'])): ?><div><span class="badge badge-warning" title="Ambiguous or disputed job scope requires administrator review">Scope review required</span></div><?php endif; ?>
+
         </td>
-        <td style="font-size:.8rem">
-          <?php if ($b['duration_hours']): ?>
-            <?= number_format($b['duration_hours'], 1) ?> hrs
-          <?php elseif ($rawDuration !== null): ?>
-            <span style="color:#D97706;font-weight:600;"><?= $rawDuration ?> hrs</span>
+        <td class="admin-booking-terms" style="font-size:0.875rem"><div>
+          <?php if (($b['booking_model'] ?? 'legacy_hourly') === 'specific_quote'): ?>
+            <?php if (!empty($b['estimated_duration_minutes'])): ?><small>Quoted: <?= (int)$b['estimated_duration_minutes'] ?> min</small><br><?php endif; ?>
+            <small class="badge badge-neutral" style="font-size:0.65rem;">Specific Quote</small>
           <?php else: ?>
-            —
+            <?php if ($b['estimated_duration_hours'] !== null): ?><small>Estimated: <?= (int)$b['estimated_duration_hours'] ?> hrs</small><br><?php endif; ?>
+            <?php if ($b['actual_duration_hours'] !== null): ?><small>Actual: <?= number_format((float)$b['actual_duration_hours'], 2) ?> hrs</small><br><?php endif; ?>
           <?php endif; ?>
-        </td>
-        <td style="font-size:.875rem">
-          <?php if (!empty($b['requires_admin_review'])): ?>
-            <span style="color:#D97706;font-weight:700;font-size:0.8rem;">Pending Review</span>
-          <?php elseif ($b['total_price'] !== null): ?>
-            ₱<?= number_format($b['total_price'],2) ?>
+        </div><div class="payment-money">
+          <?php if (($b['booking_model'] ?? 'legacy_hourly') === 'specific_quote'): ?>
+            <?php if ((float)($b['display_total'] ?? 0) > 0): ?>
+              <?= $b['accepted_quotation_id'] !== null ? 'Agreed ' : 'Quoted ' ?>₱<?= number_format((float)$b['display_total'], 2) ?>
+            <?php else: ?>
+              —
+            <?php endif; ?>
           <?php else: ?>
-            —
+            <?= $b['estimated_labor_cost'] !== null ? 'Est. ₱' . number_format((float)$b['estimated_labor_cost'], 2) : '—' ?>
           <?php endif; ?>
-        </td>
+        </div><div class="admin-booking-cash">
+          <?php if (!$paymentInstalled || $b['status'] !== 'completed'): ?>
+            <span style="color:var(--text-muted);">—</span>
+          <?php else: ?>
+            <div style="display:flex;flex-direction:column;gap:.25rem;align-items:flex-start;">
+              <?= paymentStatusBadge($b['payment_status'] ?? null) ?>
+              <?php if (!empty($b['payment_id'])): ?>
+                <?php if ($b['payment_status'] === 'confirmed' && $b['confirmed_amount'] !== null): ?>
+                  <strong class="payment-money">Confirmed: ₱<?= number_format((float)$b['confirmed_amount'], 2) ?></strong>
+                  <span style="color:var(--text-muted);">Customer confirmed <?= e(date('M d, g:i A', strtotime((string)$b['customer_responded_at']))) ?></span>
+                <?php elseif ($b['reported_amount'] !== null): ?>
+                  <strong class="payment-money">Reported: ₱<?= number_format((float)$b['reported_amount'], 2) ?></strong>
+                  <span style="color:var(--text-muted);">Worker submitted <?= e(date('M d, g:i A', strtotime((string)$b['worker_submitted_at']))) ?> (v<?= (int)$b['payment_version'] ?>)</span>
+                <?php else: ?>
+                  <span style="color:var(--text-muted);">Marked unpaid <?= e(date('M d, g:i A', strtotime((string)$b['worker_submitted_at']))) ?></span>
+                <?php endif; ?>
+                <?php if (!empty($b['payment_note'])): ?>
+                  <span style="color:var(--text-secondary);" title="<?= e((string)$b['payment_note']) ?>">Note: <?= e(mb_strimwidth((string)$b['payment_note'], 0, 50, '…')) ?></span>
+                <?php endif; ?>
+                <?php if ($b['payment_status'] === 'disputed' && !empty($b['payment_complaint_id'])): ?>
+                  <a href="<?= BASE_URL ?>/admin/complaints.php?tab=complaints&amp;edit=<?= (int)$b['payment_complaint_id'] ?>" style="font-weight:600;">
+                    Dispute #<?= (int)$b['payment_complaint_id'] ?> (<?= e(ucwords(str_replace('_', ' ', (string)($b['payment_complaint_status'] ?? 'open')))) ?>)
+                  </a>
+                <?php endif; ?>
+                <?php $bEvents = $paymentEventsByBooking[(int)$b['id']] ?? []; if (count($bEvents) > 1): ?>
+                  <details style="margin-top:2px;">
+                    <summary style="cursor:pointer;color:var(--text-muted);">Audit trail (<?= count($bEvents) ?>)</summary>
+                    <ul style="margin:4px 0 0 14px;padding:0;">
+                      <?php foreach ($bEvents as $ev): ?>
+                        <li>v<?= (int)$ev['record_version'] ?> · <?= e(str_replace('_', ' ', (string)$ev['event_type'])) ?><?= $ev['new_amount'] !== null ? ' · ₱' . number_format((float)$ev['new_amount'], 2) : '' ?></li>
+                      <?php endforeach; ?>
+                    </ul>
+                  </details>
+                <?php endif; ?>
+              <?php else: ?>
+                <span style="color:var(--text-muted);">Awaiting worker record</span>
+              <?php endif; ?>
+            </div>
+          <?php endif; ?>
+        </div></td>
+        <?php
+          $returnQuery = http_build_query(array_filter([
+            'status' => $statusFilter,
+            'payment_status' => $paymentFilter,
+            'q' => $search,
+            'page' => $page > 1 ? $page : null,
+          ], static fn($val) => $val !== null && $val !== ''));
+          $bookingsReturnTo = '/admin/bookings.php' . ($returnQuery !== '' ? '?' . $returnQuery : '');
+          $activeCaseId = (int)($b['active_cancellation_case_id'] ?? 0);
+          $isOverdueAccepted = $b['status'] === 'accepted'
+              && !BookingCancellation::afterTravel($b)
+              && strtotime((string)$b['scheduled_at']) <= time() - 7200;
+        ?>
         <td>
-          <?php if (!empty($b['requires_admin_review'])): ?>
-            <button type="button" class="btn btn-sm btn-primary" onclick='openOvertimeModal(<?= json_encode($b, JSON_HEX_TAG|JSON_HEX_APOS|JSON_HEX_QUOT|JSON_HEX_AMP) ?>)'>
-              Review Price
-            </button>
-          <?php elseif ($b['status'] === 'overdue'): ?>
-            <form method="POST" action="<?= BASE_URL ?>/api/booking.php">
-              <input type="hidden" name="action" value="cancel">
-              <input type="hidden" name="id" value="<?= (int)$b['id'] ?>">
-              <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
-              <button type="submit" class="btn btn-sm btn-danger" data-confirm-danger="Close this overdue booking after reviewing its history?">Close booking</button>
-            </form>
-          <?php else: ?>
-            <span style="color:var(--text-muted);font-size:.8rem">—</span>
+          <details class="admin-booking-detail"><summary>Details</summary>
+            <dl>
+              <dt>Booking</dt><dd>#<?= (int)$b['id'] ?> · <?= e(ucwords(str_replace('_',' ',(string)$b['status']))) ?></dd>
+              <dt>Address</dt><dd><?= e((string)($b['address'] ?? 'Not recorded')) ?></dd>
+              <dt>Scheduled</dt><dd><?= e(date('M j, Y g:i A', strtotime((string)$b['scheduled_at']))) ?></dd>
+              <?php if ($b['status'] === 'reschedule_requested' && !empty($b['proposed_time'])): ?>
+              <?php $proposalInitiator = (string)($b['reschedule_requested_by'] ?? 'worker'); ?>
+              <dt>Replacement appointment</dt>
+              <dd><?= e(date('M j, Y g:i A', strtotime((string)$b['proposed_time']))) ?> · Proposed by <?= e(ucfirst($proposalInitiator)) ?>; awaiting the other party</dd>
+              <?php endif; ?>
+              <?php if (!empty($schedulePreferencesByBooking[(int)$b['id']])): $schedulePreference = $schedulePreferencesByBooking[(int)$b['id']]; ?>
+              <dt>Customer schedule preference</dt>
+              <dd>
+                <?php if ($schedulePreference['scheduling_mode'] === 'specific'): ?>
+                  Specific: <?= e((string)($schedulePreference['requested_at'] ?? 'Not recorded')) ?>
+                <?php elseif ($schedulePreference['scheduling_mode'] === 'preferred_period'): ?>
+                  Preferred: <?= e((string)($schedulePreference['preferred_date'] ?? 'Not set')) ?> · <?= e(ucfirst((string)($schedulePreference['preferred_period'] ?? 'anytime'))) ?>
+                <?php else: ?>
+                  Next available
+                <?php endif; ?>
+                · Selected: <?= e((string)$schedulePreference['selected_suggestion_at']) ?>
+              </dd>
+              <?php endif; ?>
+              <?php foreach (['travel_started_at'=>'Travel started','arrival_verified_at'=>'Arrival verified','started_at'=>'Work started','completed_at'=>'Completed','cancelled_at'=>'Cancelled'] as $field=>$label): if (!empty($b[$field])): ?>
+              <dt><?= e($label) ?></dt><dd><?= e(date('M j, Y g:i A', strtotime((string)$b[$field]))) ?></dd>
+              <?php endif; endforeach; ?>
+              <?php if (!empty($b['cancellation_reason'])): ?><dt>Cancellation reason</dt><dd><?= e($b['cancellation_reason']) ?></dd><?php endif; ?>
+              <dt>Cancellation policy</dt>
+              <dd>
+                <?php if (!empty($b['cancellation_policy_version'])): $policyVersion = (string)$b['cancellation_policy_version']; ?>
+                  <a href="<?= e(BASE_URL) ?>/terms.php?policy_version=<?= rawurlencode($policyVersion) ?>" target="_blank" rel="noopener">Version <?= e($policyVersion) ?> (full policy)</a><br>
+                  <?php if ($policyAcknowledgmentsInstalled): ?>
+                    Customer agreement: <?= e($formatPolicyReceipt($policyCustomerReceipts[(int)$b['id']][$policyVersion] ?? null)) ?><br>
+                    Worker policy acknowledgment: <?= e($formatPolicyReceipt($policyWorkerReceipts[(int)$b['worker_id']][$policyVersion] ?? null)) ?>
+                  <?php else: ?>
+                    Acknowledgment records are unavailable in this database.
+                  <?php endif; ?>
+                <?php else: ?>
+                  No cancellation policy version is recorded for this booking.
+                <?php endif; ?>
+              </dd>
+              <?php if (!empty($bookingHistoryById[(int)$b['id']])): ?>
+              <dt>Booking history</dt>
+              <dd><ol style="margin:.25rem 0 0;padding-left:1.25rem">
+                <?php foreach ($bookingHistoryById[(int)$b['id']] as $history): ?>
+                <li style="margin-bottom:.35rem;overflow-wrap:anywhere">
+                  <strong><?= e(ucwords(str_replace('_', ' ', (string)$history['from_status']))) ?> → <?= e(ucwords(str_replace('_', ' ', (string)$history['to_status']))) ?></strong>
+                  · <?= e(ucfirst((string)$history['actor_role'])) ?> · <?= e(date('M j, Y g:i A', strtotime((string)$history['created_at']))) ?>
+                  <?php if ((string)$history['reason'] !== ''): ?><div><?= e((string)$history['reason']) ?></div><?php endif; ?>
+                </li>
+                <?php endforeach; ?>
+              </ol></dd>
+              <?php endif; ?>
+              <?php if (!empty($b['active_cancellation_case_id'])): ?><dt>Cancellation case</dt><dd><a href="<?= BASE_URL ?>/admin/complaints.php?tab=cancellations&amp;case=<?= (int)$b['active_cancellation_case_id'] ?>">Review case #<?= (int)$b['active_cancellation_case_id'] ?></a></dd><?php endif; ?>
+              <?php if ($paymentInstalled && $b['status']==='completed'): ?><dt>Cash record</dt><dd><?= e(ucwords(str_replace('_',' ',(string)($b['payment_status'] ?? 'not recorded')))) ?></dd><?php endif; ?>
+            </dl>
+          </details>
+          <?php
+            $linkedComplaintId = (int)($b['payment_complaint_id'] ?? $b['linked_complaint_id'] ?? 0);
+            $isNonTerminal = in_array((string)$b['status'], ['pending', 'accepted', 'arrived', 'in_progress'], true);
+            $hasActionRendered = false;
+          ?>
+          <div style="display:flex;flex-direction:column;align-items:flex-start;gap:.4rem;">
+          <?php if ($linkedComplaintId > 0): $hasActionRendered = true; ?>
+            <a href="<?= BASE_URL ?>/admin/complaints.php?tab=complaints&amp;edit=<?= $linkedComplaintId ?>" class="btn btn-outline btn-sm">View Complaint #<?= $linkedComplaintId ?></a>
           <?php endif; ?>
+          <?php if (($b['booking_model'] ?? 'legacy_hourly') === 'specific_quote'): $hasActionRendered = true; ?>
+            <a href="<?= e(BASE_URL) ?>/quotation_requests.php?id=<?= (int)$b['id'] ?>" class="btn btn-ghost btn-sm"><?= BookingPricing::specificQuoteEnabled($pdo) ? 'View quotation' : 'View quotation (Read-only)' ?></a>
+            <?php if (in_array($b['status'], ['accepted', 'arrived', 'in_progress'], true) && !empty($b['travel_started_at'])): ?>
+              <details style="margin-top:.25rem;">
+                <summary class="btn btn-outline-danger btn-sm">Assisted safety withdrawal</summary>
+                <form method="POST" action="<?= BASE_URL ?>/api/booking.php" style="display:grid;gap:.5rem;margin-top:.5rem;min-width:min(18rem,80vw);">
+                  <input type="hidden" name="action" value="emergency_withdraw">
+                  <input type="hidden" name="id" value="<?= (int)$b['id'] ?>">
+                  <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+                  <input type="hidden" name="redirect_to" value="/admin/bookings.php?q=<?= (int)$b['id'] ?>">
+                  <label>Reason and participant contact details<textarea class="form-control" name="reason" required minlength="10" maxlength="1000" rows="3"></textarea></label>
+                  <button type="submit" class="btn btn-danger btn-sm" data-confirm="Record assisted safety withdrawal for Booking #<?= (int)$b['id'] ?>?">Record assisted withdrawal</button>
+                </form>
+              </details>
+            <?php elseif ($isNonTerminal): ?>
+              <?php renderAdminCancelBookingDialog($b, 'Admin Cancel Booking', $bookingsReturnTo, 'adminBookingsCancelModal'); ?>
+            <?php endif; ?>
+          <?php elseif ($activeCaseId > 0): $hasActionRendered = true; ?>
+            <a href="<?= BASE_URL ?>/admin/complaints.php?tab=cancellations&amp;case=<?= $activeCaseId ?>" class="btn btn-ghost btn-sm">Review case #<?= $activeCaseId ?></a>
+          <?php elseif ($b['status'] === 'overdue' || $isOverdueAccepted): $hasActionRendered = true; ?>
+            <?php renderAdminCancelBookingDialog($b, $b['status'] === 'overdue' ? 'Close booking' : 'Cancel booking', $bookingsReturnTo, 'adminBookingsCancelModal'); ?>
+          <?php elseif ($isNonTerminal): $hasActionRendered = true; ?>
+            <?php renderAdminCancelBookingDialog($b, 'Admin Cancel Booking', $bookingsReturnTo, 'adminBookingsCancelModal'); ?>
+          <?php endif; ?>
+          <?php if (!$hasActionRendered): ?>
+            <span style="color:var(--text-muted);font-size:0.875rem">—</span>
+          <?php endif; ?>
+          </div>
         </td>
       </tr>
       <?php endforeach; ?>
@@ -257,62 +417,10 @@ window.closeOvertimeModal = function() {
 <?php if ($totalPages > 1): ?>
 <div style="display:flex;gap:.5rem;justify-content:center;margin-top:1.5rem">
   <?php for ($i=1;$i<=$totalPages;$i++): ?>
-  <a href="?page=<?= $i ?>&status=<?= $statusFilter ?>&q=<?= urlencode($search) ?>"
+  <a href="?<?= e(http_build_query(['page' => $i, 'status' => $statusFilter, 'payment_status' => $paymentFilter, 'q' => $search])) ?>"
      class="btn btn-sm <?= $i===$page?'btn-primary':'btn-ghost' ?>"><?= $i ?></a>
   <?php endfor; ?>
 </div>
 <?php endif; ?>
-
-<!-- ── Overtime Review Modal ─────────────────────────────────── -->
-<div id="overtimeModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.65);z-index:9999;align-items:center;justify-content:center;padding:1rem;">
-  <div style="background:var(--bg-primary);border:1px solid var(--border);border-radius:12px;max-width:520px;width:100%;box-shadow:0 20px 25px -5px rgba(0,0,0,0.5);overflow:hidden;">
-    <div style="padding:1.25rem;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;">
-      <h3 style="margin:0;font-size:1.1rem;display:flex;align-items:center;gap:8px;">
-        <span style="color:#F59E0B;"><?= svgIcon('alert', 20) ?></span> Confirm Overtime Billing
-      </h3>
-      <button type="button" onclick="closeOvertimeModal()" style="background:none;border:none;color:var(--text-muted);font-size:1.5rem;cursor:pointer;">&times;</button>
-    </div>
-    <form method="POST" action="bookings.php" style="padding:1.25rem;">
-      <input type="hidden" name="action" value="confirm_overtime_price">
-      <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
-      <input type="hidden" name="booking_id" id="modalBookingId" value="">
-
-      <div style="background:var(--bg-secondary);padding:1rem;border-radius:8px;margin-bottom:1rem;font-size:0.85rem;">
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;margin-bottom:0.5rem;">
-          <div><strong style="color:var(--text-muted);">Booking:</strong> #<span id="modalBookingNum"></span></div>
-          <div><strong style="color:var(--text-muted);">Worker Rate:</strong> ₱<span id="modalHourlyRate"></span>/hr</div>
-          <div><strong style="color:var(--text-muted);">Customer:</strong> <span id="modalCustomer"></span></div>
-          <div><strong style="color:var(--text-muted);">Worker:</strong> <span id="modalWorker"></span></div>
-        </div>
-        <div style="padding-top:0.5rem;border-top:1px solid var(--border);color:var(--text-secondary);">
-          <div>Started: <span id="modalStartedAt"></span></div>
-          <div>Completed: <span id="modalCompletedAt"></span></div>
-          <div style="color:#F59E0B;font-weight:700;margin-top:2px;">Actual Duration: <span id="modalActualHours"></span> hours (&gt;12h Flagged)</div>
-        </div>
-      </div>
-
-      <div style="margin-bottom:1rem;">
-        <label style="display:block;font-size:0.85rem;font-weight:600;margin-bottom:4px;">Billable Hours to Charge (Max Cap: 8.0 hrs standard):</label>
-        <input type="number" step="0.5" min="0.5" max="24" name="confirmed_hours" id="modalHoursInput" class="form-control" required style="width:100%;" oninput="recalcPrice()">
-        <small style="color:var(--text-muted);font-size:0.75rem;">Adjust hours if the worker took breaks or customer agreed on extended work.</small>
-      </div>
-
-      <div style="margin-bottom:1rem;">
-        <label style="display:block;font-size:0.85rem;font-weight:600;margin-bottom:4px;">Confirmed Total Price (₱):</label>
-        <input type="number" step="0.01" min="0" name="confirmed_price" id="modalPriceInput" class="form-control" required style="width:100%;">
-      </div>
-
-      <div style="margin-bottom:1.25rem;">
-        <label style="display:block;font-size:0.85rem;font-weight:600;margin-bottom:4px;">Admin Audit Notes / Justification:</label>
-        <textarea name="admin_notes" id="modalNotes" class="form-control" rows="2" placeholder="e.g. Confirmed 8 hours standard cap with customer." required style="width:100%;"></textarea>
-      </div>
-
-      <div style="display:flex;justify-content:flex-end;gap:0.75rem;">
-        <button type="button" class="btn btn-ghost" onclick="closeOvertimeModal()">Cancel</button>
-        <button type="submit" class="btn btn-primary">Confirm & Finalize Billing</button>
-      </div>
-    </form>
-  </div>
-</div>
 
 <?php include __DIR__ . '/../includes/footer.php'; ?>

@@ -46,76 +46,79 @@ if ($action === 'reply') {
         exit;
     }
 
-    if ($complaint['complaint_type'] === 'worker_no_show') {
-        if (($currentUser['role'] ?? '') !== ROLE_WORKER || $userId !== (int)$complaint['against_id']) {
-            http_response_code(403);
-            echo json_encode(['success' => false, 'error' => 'Only the accused worker may submit a reply to this complaint.']);
-            exit;
-        }
-        if (strlen($replyText) > 2000) {
-            http_response_code(422);
-            echo json_encode(['success' => false, 'error' => 'Replies cannot exceed 2,000 characters.']);
+    if (strlen($replyText) > 2000) {
+        http_response_code(422);
+        echo json_encode(['success' => false, 'error' => 'Replies cannot exceed 2,000 characters.']);
+        exit;
+    }
+
+    $isComplainant = ($userId === (int)$complaint['complainant_id']);
+    $isRespondent  = ($userId === (int)$complaint['against_id']);
+
+    if (!$isComplainant && !$isRespondent) {
+        http_response_code(403);
+        echo json_encode(['success' => false, 'error' => 'You are not authorized to respond to this dispute.']);
+        exit;
+    }
+
+    if ($complaint['complaint_type'] === 'worker_no_show' && (!$isRespondent || ($currentUser['role'] ?? '') !== ROLE_WORKER)) {
+        http_response_code(403);
+        echo json_encode(['success' => false, 'error' => 'Only the accused worker may submit a reply to this complaint.']);
+        exit;
+    }
+
+    try {
+        $pdo->beginTransaction();
+        $lockStmt = $pdo->prepare('SELECT status, customer_reply, respondent_reply FROM complaints WHERE id=? FOR UPDATE');
+        $lockStmt->execute([$complaintId]);
+        $lockedComplaint = $lockStmt->fetch(PDO::FETCH_ASSOC);
+
+        if (!$lockedComplaint || !in_array($lockedComplaint['status'], ['open', 'under_review'], true)) {
+            $pdo->rollBack();
+            http_response_code(409);
+            echo json_encode(['success' => false, 'error' => 'This complaint is no longer accepting replies.']);
             exit;
         }
 
-        try {
-            $pdo->beginTransaction();
-            $lockStmt = $pdo->prepare('SELECT status,respondent_reply FROM complaints WHERE id=? FOR UPDATE');
-            $lockStmt->execute([$complaintId]);
-            $lockedComplaint = $lockStmt->fetch(PDO::FETCH_ASSOC);
-            if (!$lockedComplaint || !in_array($lockedComplaint['status'], ['open', 'under_review'], true)) {
-                $pdo->rollBack();
-                http_response_code(409);
-                echo json_encode(['success' => false, 'error' => 'This complaint is no longer accepting replies.']);
-                exit;
-            }
+        if ($isRespondent) {
             if ($lockedComplaint['respondent_reply'] !== null) {
                 $pdo->rollBack();
                 http_response_code(409);
                 echo json_encode(['success' => false, 'error' => 'A reply has already been submitted for this complaint.']);
                 exit;
             }
-            $updateStmt = $pdo->prepare("
-                UPDATE complaints
-                SET respondent_reply=?,respondent_replied_at=NOW()
-                WHERE id=? AND respondent_reply IS NULL
-            ");
+            $updateStmt = $pdo->prepare('UPDATE complaints SET respondent_reply=?, respondent_replied_at=NOW() WHERE id=? AND respondent_reply IS NULL');
             $updateStmt->execute([$replyText, $complaintId]);
-            if ($updateStmt->rowCount() !== 1) {
-                throw new RuntimeException('The complaint reply was already submitted.');
-            }
-            $pdo->commit();
-        } catch (Throwable $exception) {
-            if ($pdo->inTransaction()) {
+        } else {
+            if ($lockedComplaint['customer_reply'] !== null) {
                 $pdo->rollBack();
-            }
-            if ($exception instanceof RuntimeException) {
                 http_response_code(409);
-                echo json_encode(['success' => false, 'error' => $exception->getMessage()]);
+                echo json_encode(['success' => false, 'error' => 'A statement has already been submitted for this complaint.']);
                 exit;
             }
-            throw $exception;
+            $updateStmt = $pdo->prepare('UPDATE complaints SET customer_reply=?, customer_replied_at=NOW() WHERE id=? AND customer_reply IS NULL');
+            $updateStmt->execute([$replyText, $complaintId]);
         }
 
-        echo json_encode([
-            'success' => true,
-            'message' => 'Your reply was submitted once and is available to the administrator reviewing this complaint.',
-        ]);
-        exit;
+        if ($updateStmt->rowCount() !== 1) {
+            throw new RuntimeException('The complaint statement was already submitted.');
+        }
+        $pdo->commit();
+    } catch (Throwable $exception) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        if ($exception instanceof RuntimeException) {
+            http_response_code(409);
+            echo json_encode(['success' => false, 'error' => $exception->getMessage()]);
+            exit;
+        }
+        throw $exception;
     }
-
-    if ($userId !== (int)$complaint['against_id'] && $userId !== (int)$complaint['complainant_id']) {
-        http_response_code(403);
-        echo json_encode(['success' => false, 'error' => 'You are not authorized to respond to this dispute.']);
-        exit;
-    }
-
-    $updateStmt = $pdo->prepare('UPDATE complaints SET customer_reply = ?, customer_replied_at = NOW() WHERE id = ?');
-    $updateStmt->execute([$replyText, $complaintId]);
 
     echo json_encode([
         'success' => true,
-        'message' => 'Your reply has been submitted and recorded on the dispute case file.'
+        'message' => 'Your statement was submitted and recorded on the dispute case file.'
     ]);
     exit;
 }
@@ -127,6 +130,11 @@ $subject         = trim($_POST['subject'] ?? '');
 $description     = trim($_POST['description'] ?? '');
 
 $allowedTypes = ['ghosting', 'scam', 'other', 'worker_no_show'];
+if ($complaintType === 'cash_discrepancy') {
+    http_response_code(422);
+    echo json_encode(['success' => false, 'error' => 'Please report cash amount discrepancies directly from the cash payment acknowledgment prompt.']);
+    exit;
+}
 if (!in_array($complaintType, $allowedTypes, true)) {
     $complaintType = 'other';
 }
@@ -148,9 +156,9 @@ if ((int)$dailyStmt->fetchColumn() >= 3) {
 
 // Verify booking details
 $stmt = $pdo->prepare('
-    SELECT b.id, b.customer_id, b.worker_id, b.status, b.scheduled_at, b.address, b.lat, b.lng,
+    SELECT b.id, b.customer_id, b.worker_id, b.booking_model, b.status, b.scheduled_at, b.address, b.lat, b.lng,
            b.arrival_method, b.arrival_verified_at, b.arrival_lat, b.arrival_lng,
-           b.arrival_accuracy_m, b.arrival_distance_m
+           b.arrival_accuracy_m, b.arrival_distance_m, b.travel_started_at, b.travel_started_at_ms
     FROM bookings b 
     WHERE b.id = ?
 ');
@@ -172,10 +180,18 @@ if (!$isCustomer && !$isWorker) {
     exit;
 }
 
+if (($booking['booking_model'] ?? 'legacy_hourly') === 'specific_quote') {
+    if (!in_array($complaintType, ['other', 'scam'], true)) {
+        http_response_code(422);
+        echo json_encode(['success' => false, 'error' => 'Specific-service bookings accept general service concerns or evidence-backed scam reports here. No-show, safety, completion and settlement matters use their dedicated workflows.']);
+        exit;
+    }
+}
+
 $againstId = $isCustomer ? (int)$booking['worker_id'] : (int)$booking['customer_id'];
 
-// Unique dispute per booking per complainant
-$dupStmt = $pdo->prepare('SELECT id FROM complaints WHERE booking_id = ? AND complainant_id = ?');
+// Unique general dispute per booking per complainant (cash discrepancies use separate scope)
+$dupStmt = $pdo->prepare("SELECT id FROM complaints WHERE booking_id = ? AND complainant_id = ? AND dispute_scope = 'general'");
 $dupStmt->execute([$bookingId, $userId]);
 if ($dupStmt->fetch()) {
     http_response_code(409);
@@ -342,9 +358,9 @@ $pdo->beginTransaction();
 try {
 $insertStmt = $pdo->prepare('
     INSERT INTO complaints (
-        booking_id, complainant_id, against_id, subject, complaint_type,
+        booking_id, complainant_id, against_id, subject, complaint_type, dispute_scope,
         description, evidence_file, arrival_geofence_verified, geofence_distance_m, status
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, "open")
+    ) VALUES (?, ?, ?, ?, ?, "general", ?, ?, ?, ?, "open")
 ');
 $insertStmt->execute([
     $bookingId,
@@ -365,6 +381,58 @@ $notifStmt->execute([
     'Dispute Report Filed on Booking #' . $bookingId,
     'A dispute report (' . ucfirst($complaintType) . ') has been submitted for administrator review. Filing the report does not decide its outcome or change the booking status.'
 ]);
+
+$adminIds = $pdo->query("SELECT id FROM users WHERE role = 'admin' AND is_active = 1")->fetchAll(PDO::FETCH_COLUMN);
+if ($adminIds) {
+    $adminTitle = 'New Dispute Filed · Complaint #' . $complaintId;
+    $adminLink = BASE_URL . '/admin/complaints.php?tab=complaints&edit=' . $complaintId;
+    $adminBody = 'A ' . str_replace('_', ' ', $complaintType) . ' complaint was filed for Booking #' . $bookingId . '. Review at ' . $adminLink;
+    foreach ($adminIds as $adminId) {
+        try {
+            $pdo->prepare(
+                'INSERT INTO notifications (user_id, type, title, message, dedupe_key)
+                 VALUES (?, "complaint", ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE id = id'
+            )->execute([
+                (int)$adminId,
+                $adminTitle,
+                $adminBody,
+                "complaint:{$complaintId}:filed:admin:" . (int)$adminId,
+            ]);
+        } catch (Throwable $notifErr) {
+            try {
+                $pdo->prepare('INSERT INTO notifications (user_id, type, title, message) VALUES (?, "complaint", ?, ?)')
+                    ->execute([(int)$adminId, $adminTitle, $adminBody]);
+            } catch (Throwable $ignored) {}
+        }
+    }
+}
+
+$adminIds = $pdo->query("SELECT id FROM users WHERE role = 'admin' AND is_active = 1")->fetchAll(PDO::FETCH_COLUMN);
+if ($adminIds) {
+    $adminTitle = 'New Dispute Filed · Complaint #' . $complaintId;
+    $adminLink = BASE_URL . '/admin/complaints.php?tab=complaints&edit=' . $complaintId;
+    $adminBody = 'A ' . str_replace('_', ' ', $complaintType) . ' complaint was filed for Booking #' . $bookingId . '. Review at ' . $adminLink;
+    foreach ($adminIds as $adminId) {
+        try {
+            $pdo->prepare(
+                'INSERT INTO notifications (user_id, type, title, message, dedupe_key)
+                 VALUES (?, "complaint", ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE id = id'
+            )->execute([
+                (int)$adminId,
+                $adminTitle,
+                $adminBody,
+                "complaint:{$complaintId}:filed:admin:" . (int)$adminId,
+            ]);
+        } catch (Throwable $notifErr) {
+            try {
+                $pdo->prepare('INSERT INTO notifications (user_id, type, title, message) VALUES (?, "complaint", ?, ?)')
+                    ->execute([(int)$adminId, $adminTitle, $adminBody]);
+            } catch (Throwable $ignored) {}
+        }
+    }
+}
 $pdo->commit();
 } catch (Throwable $exception) {
 if ($pdo->inTransaction()) {

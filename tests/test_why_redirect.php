@@ -1,5 +1,5 @@
 <?php
-putenv("DB_NAME=skilledworkers_test");
+putenv("DB_NAME=skilledworker_backupdb_test");
 require_once __DIR__ . '/test_guard.php';
 
 session_id('a1b2c3d4e5f60718293a4b5c6d7e8f90');

@@ -6,7 +6,8 @@
  * Accepts or rejects incoming bookings for the authenticated worker.
  */
 require_once __DIR__ . '/../includes/auth.php';
-require_once __DIR__ . '/../includes/classes/BookingService.php';
+require_once __DIR__ . '/../includes/classes/BookingStateMachine.php';
+require_once __DIR__ . '/../includes/booking_errors.php';
 
 if (!headers_sent()) {
     header('Content-Type: application/json; charset=utf-8');
@@ -39,9 +40,12 @@ $rawInput = file_get_contents('php://input');
 $jsonInput = json_decode($rawInput, true);
 
 $action    = $_POST['action'] ?? ($jsonInput['action'] ?? '');
-$bookingId = (int)($_POST['booking_id'] ?? ($_POST['id'] ?? ($jsonInput['booking_id'] ?? ($jsonInput['id'] ?? 0))));
+$rawBookingId = $_POST['booking_id'] ?? ($_POST['id'] ?? ($jsonInput['booking_id'] ?? ($jsonInput['id'] ?? null)));
+$bookingId = is_string($rawBookingId) || is_int($rawBookingId)
+    ? filter_var($rawBookingId, FILTER_VALIDATE_INT, ['options'=>['min_range'=>1,'max_range'=>2147483647]])
+    : false;
 $csrfToken = $_POST['csrf_token'] ?? ($jsonInput['csrf_token'] ?? ($_SERVER['HTTP_X_CSRF_TOKEN'] ?? ''));
-$reason    = trim((string)($_POST['reason'] ?? ($jsonInput['reason'] ?? '')));
+$reason    = $_POST['reason'] ?? ($jsonInput['reason'] ?? '');
 
 // CSRF validation
 if (!isValidCsrfToken($csrfToken)) {
@@ -50,11 +54,15 @@ if (!isValidCsrfToken($csrfToken)) {
     exit;
 }
 
-if (!$bookingId) {
+if ($bookingId === false) {
     http_response_code(400);
     echo json_encode(['success' => false, 'error' => 'Valid Booking ID is required.']);
     exit;
 }
+if (!is_string($reason)) {
+    jsonResponse(['success'=>false, 'error'=>'The response reason must be text.'], 400);
+}
+$reason = trim($reason);
 
 if (!in_array($action, ['accept', 'reject', 'decline'], true)) {
     http_response_code(400);
@@ -66,11 +74,12 @@ $pdo = getDB();
 
 try {
     // Fetch booking
+    $scopeSql = BookingPricing::serviceScopeSql('b', 'c');
     $stmt = $pdo->prepare("
-        SELECT b.*, c.name AS service_name, c.icon AS service_icon,
+        SELECT b.*, {$scopeSql} AS service_name, c.icon AS service_icon,
                u.name AS customer_name, u.phone AS customer_phone
         FROM bookings b
-        JOIN categories c ON b.category_id = c.id
+        LEFT JOIN categories c ON b.category_id = c.id
         JOIN users u ON b.customer_id = u.id
         WHERE b.id = ?
     ");
@@ -83,26 +92,17 @@ try {
         exit;
     }
 
-    if ((int)$booking['worker_id'] !== $workerId) {
-        http_response_code(403);
-        echo json_encode(['success' => false, 'error' => 'Access denied: this booking is not assigned to you.']);
+    if (($booking['booking_model'] ?? 'legacy_hourly') === 'specific_quote') {
+        http_response_code(400);
+        echo json_encode(['success' => false, 'error' => 'Specific-service quotation bookings must be managed via quotation_requests.php.']);
         exit;
     }
 
-    if ($booking['status'] !== 'pending') {
-        http_response_code(409);
-        echo json_encode([
-            'success' => false,
-            'error'   => 'Booking is no longer pending (current status: ' . $booking['status'] . ').',
-            'current_status' => $booking['status']
-        ]);
-        exit;
-    }
-
-    $bookingService = new BookingService($pdo, $workerId, ROLE_WORKER);
+    $stateMachine = new BookingStateMachine($pdo, $workerId, ROLE_WORKER);
+    $transitionInput = $_POST + (is_array($jsonInput) ? $jsonInput : []);
 
     if ($action === 'accept') {
-        $newStatus = $bookingService->accept($booking);
+        $newStatus = $stateMachine->transition($bookingId, $action, $transitionInput);
 
         $dest = isset($booking['lat'], $booking['lng']) && $booking['lat'] !== null && $booking['lng'] !== null
             ? ((float)$booking['lat'] . ',' . (float)$booking['lng'])
@@ -127,7 +127,9 @@ try {
                 'lng'            => $booking['lng'] !== null ? (float)$booking['lng'] : null,
                 'scheduled_at'   => $booking['scheduled_at'],
                 'notes'          => $booking['notes'] ?? '',
-                'total_price'    => (float)($booking['total_price'] ?? 0.0),
+                'total_price'    => $booking['total_price'] === null ? null : (float)$booking['total_price'],
+                'estimated_labor_cost' => $booking['estimated_labor_cost'],
+                'estimated_duration_hours' => $booking['estimated_duration_hours'],
                 'status'         => $newStatus,
             ]
         ]);
@@ -135,23 +137,38 @@ try {
     } else {
         // reject or decline
         $declineReason = $reason !== '' ? $reason : 'Declined via worker dispatch reception';
-        $newStatus = $bookingService->decline($booking, $declineReason);
+        $transitionInput['reason'] = $declineReason;
+        $newStatus = $stateMachine->transition($bookingId, $action, $transitionInput);
 
         echo json_encode([
             'success'        => true,
             'action'         => 'reject',
-            'status'         => 'rejected',
+            'status'         => $newStatus,
             'booking_status' => $newStatus,
             'booking_id'     => $bookingId,
-            'message'        => 'Job declined. Re-routing dispatch.',
+            'message'        => 'Job declined. Your remaining requests are still available.',
         ]);
         exit;
     }
 
 } catch (Throwable $e) {
-    http_response_code(400);
+    if ($e instanceof BookingStateMachineException) {
+        http_response_code($e->httpStatus);
+        $message = $e->publicMessage === 'Not your booking.'
+            ? 'Access denied: this booking is not assigned to you.'
+            : $e->publicMessage;
+        $response = ['success' => false, 'error' => $message];
+        if ($e->currentStatus !== null) {
+            $response['current_status'] = $e->currentStatus;
+        }
+        echo json_encode($response);
+        exit;
+    }
+
+    $failure = bookingErrorResponse($e, 'dispatch_action');
+    http_response_code($failure['expected'] ? 400 : 500);
     echo json_encode([
         'success' => false,
-        'error'   => $e->getMessage()
+        'error'   => $failure['message']
     ]);
 }

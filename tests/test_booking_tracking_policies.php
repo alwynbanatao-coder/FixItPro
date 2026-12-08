@@ -27,7 +27,7 @@ $pdo->exec("
     );
     CREATE TABLE worker_profiles (
         id INTEGER PRIMARY KEY, user_id INTEGER, hourly_rate REAL, is_available INTEGER,
-        accepts_advance_booking INTEGER, service_radius_km REAL,
+        accepts_advance_booking INTEGER, service_radius_km REAL, minimum_billable_hours REAL DEFAULT 2,
         service_lat REAL, service_lng REAL, lat REAL, lng REAL
     );
     CREATE TABLE categories (id INTEGER PRIMARY KEY, name TEXT, is_active INTEGER);
@@ -39,12 +39,15 @@ $pdo->exec("
     CREATE TABLE worker_unavailable_dates (worker_id INTEGER, unavailable_date TEXT);
     CREATE TABLE bookings (
         id INTEGER PRIMARY KEY, worker_id INTEGER, customer_id INTEGER, category_id INTEGER,
-        scheduled_at TEXT, status TEXT, created_at TEXT, updated_at TEXT, pending_expires_at TEXT
+        scheduled_at TEXT, status TEXT, created_at TEXT, updated_at TEXT, pending_expires_at TEXT,
+        estimated_duration_hours REAL DEFAULT 2, travel_buffer_minutes INTEGER DEFAULT 0,
+        accepted_quotation_id INTEGER
     );
+    CREATE TABLE booking_quotations (id INTEGER PRIMARY KEY, estimated_duration_minutes INTEGER);
 ");
 
 $pdo->exec("INSERT INTO users VALUES (7, 'Synthetic worker', 'worker', 1, 1, '2025-01-01 00:00:00')");
-$pdo->exec("INSERT INTO worker_profiles VALUES (33, 7, 500, 1, 1, 10, NULL, NULL, NULL, NULL)");
+$pdo->exec("INSERT INTO worker_profiles (id,user_id,hourly_rate,is_available,accepts_advance_booking,service_radius_km) VALUES (33, 7, 500, 1, 1, 10)");
 $pdo->exec("INSERT INTO categories VALUES (4, 'Synthetic service', 1)");
 $pdo->exec("INSERT INTO worker_services VALUES (33, 4)");
 $schedule = $pdo->prepare("INSERT INTO worker_schedule VALUES (33, ?, 1, '08:00:00', '18:00:00')");

@@ -2,8 +2,13 @@
 Options -Indexes
 <IfModule mod_rewrite.c>
     RewriteEngine On
+    RewriteRule ^Stitch_Design_References(?:/|$) - [F,L,NC]
     RewriteRule (^|/)\.[^/]+(/|$) - [F,L]
 </IfModule>
 <FilesMatch "(?i)(^\.|\.(sql|log|zip|bak|dump|ini|env|md|lock)$|^composer\.json$|^database_schema_and_erd\.txt$|^test_env\.php$|^create_first_admin\.php$)">
     Require all denied
 </FilesMatch>
+
+SetEnv FIXITPRO_CANCELLATION_POLICY_VERSION 2026-11-10-v1
+
+SetEnv FIXITPRO_MULTIPLE_BOOKING_OFFERS 1

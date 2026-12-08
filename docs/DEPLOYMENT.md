@@ -30,6 +30,11 @@ define('APP_URL', 'http://localhost');
 define('BASE_URL', '/Skilledworkers2');
 ```
 
+For an instance using synthetic demonstration records, set the `FIXITPRO_DEMO_MODE`
+process environment variable to `true`. The public landing page then labels its
+marketplace figures as sample data and its review copy as demonstration content.
+The default is off; set the variable only when the displayed data is synthetic.
+
 HTTP is rejected for production and for non-loopback development hosts. A missing, malformed, or path-bearing `APP_URL` prevents password-reset email generation; the browser receives the same non-enumerating response regardless of whether the account exists. Reset email delivery failures do not write message bodies/tokens to the local mail fallback log. Configure a functioning SMTP transport for delivery.
 
 Email-verification and password-reset links use the same trusted URL builder and do not read `HTTP_HOST`, `SERVER_NAME`, `Forwarded`, or `X-Forwarded-Host`. Verification delivery failures leave the account unverified and the signed-in user can retry through the authenticated resend-verification flow. Token-bearing messages are not written to the mail fallback log.
@@ -42,9 +47,24 @@ Each Google sign-in start creates one random, session-bound OAuth `state` value 
 
 The callback exchanges the authorization code server-side and reads identity only from Google's fixed v2 userinfo endpoint. The response must contain a numeric-string Google `id`, a valid email, and `verified_email` exactly equal to boolean `true`. Google identities are stored in `users.google_subject`, protected by a unique index, and future sign-ins look up that identifier rather than the profile email. The application does not support self-service account linking: an existing local account with the same email but no stored Google identity is not attached or duplicated; the user must sign in using the existing method. A stored Google identity continues to map to the same local account if its Google profile email changes; the local email is not rewritten.
 
-Before deployment to an existing database, apply [`db/migration_google_identity.sql`](../db/migration_google_identity.sql) to add the nullable identity column and unique index. It does not backfill existing users. Legacy Google-created accounts without a stored provider identity cannot continue with Google sign-in automatically; they must use password recovery with their account email or contact support for a separately verified recovery. New installations should use either `db/skilledworkers.sql` or `db/schema_reconciled.sql`, which include the column and unique index.
+Before deployment to an existing database, apply [`db/migration_google_identity.sql`](../db/migration_google_identity.sql) to add the nullable identity column and unique index. It does not backfill existing users. Legacy Google-created accounts without a stored provider identity cannot continue with Google sign-in automatically; they must use password recovery with their account email or contact support for a separately verified recovery. New installations must use the canonical [`db/install.sql`](../db/install.sql) in a new, empty database, following [README](../README.md). `db/skilledworkers.sql` and `db/schema_reconciled.sql` are historical snapshots, not installation or live-upgrade instructions. Existing-database migrations require a separate reviewed deployment procedure and backup; agents must never execute them against the live database.
 
 State and provider-identity validation are OAuth safeguards, not a complete authentication security review. Account linking is not implemented; verified-email and stable-identity handling must not be interpreted as Google ID-token validation, because this flow uses the authenticated userinfo response rather than ID tokens.
+
+## Booking logs and private media
+
+Use HTTPS for phone GPS checks. A phone opening a laptop's HTTP LAN address is not a secure browser context for geolocation. Test with synthetic bookings and an HTTPS origin the phone trusts.
+
+Keep PHP `display_errors` off, `log_errors` on and `zend.exception_ignore_args` on. Booking diagnostics record the operation and failure category without request bodies, database messages, credentials, or coordinates. Disable request-body logging at proxies and diagnostics collectors.
+
+In the app's Apache virtual host, use a path-only access format and replace any inherited or duplicate full-request logging for this application. The default combined format includes the query string and Referer; old location clients may still send coordinates in a query string.
+
+```apache
+LogFormat "%h %t %m %U %H %>s %b" fixitpro_path_only
+CustomLog "logs/fixitpro-access.log" fixitpro_path_only
+```
+
+Keep Apache directory overrides enabled for the private upload directories, or configure equivalent deny rules at the server. Verify that direct URLs under `assets/uploads/jobs/`, `assets/uploads/proofs/`, and `assets/uploads/complaints/` are denied while authorized downloads through `api/serve_document.php` work. PHP's development server does not honor `.htaccess`. Keep log access restricted and follow your retention policy for any earlier logs that include query strings.
 
 ## Focused URL checks
 

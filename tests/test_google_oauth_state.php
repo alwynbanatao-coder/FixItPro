@@ -18,7 +18,11 @@ foreach (['google_login.php', 'includes/auth.php', 'includes/mailer.php'] as $re
     }
 }
 
-$dbPath = $tempRoot . DIRECTORY_SEPARATOR . 'synthetic.sqlite';
+copy($sourceRoot . '/includes/auth_workflows.php', $includeRoot . '/auth_workflows.php');
+copy($sourceRoot . '/includes/customer_declarations.php', $includeRoot . '/customer_declarations.php');
+copy($sourceRoot . '/includes/profile_uploads.php', $includeRoot . '/profile_uploads.php');
+copy($sourceRoot . '/includes/upload_helper.php', $includeRoot . '/upload_helper.php');
+$dbPath = $tempRoot . DIRECTORY_SEPARATOR . 'synthetic_test';
 $requestLogPath = $tempRoot . DIRECTORY_SEPARATOR . 'mock-google-requests.log';
 $db = new PDO('sqlite:' . $dbPath);
 $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
@@ -33,6 +37,7 @@ $db = null;
 
 $authStub = <<<'PHP'
 <?php
+require_once __DIR__ . '/auth_workflows.php';
 if (session_status() !== PHP_SESSION_ACTIVE) session_start();
 define('BASE_URL', '');
 define('APP_ENV', 'development');
@@ -79,7 +84,6 @@ function loginUser(array $user): void {
 function flash(string $type, string $message): void { $_SESSION['flash'] = [$type, $message]; }
 function redirect(string $path): void { header('Location: ' . $path); exit; }
 function redirectToDashboard(): void { redirect('/customer/dashboard.php'); }
-function verifyTrustedDeviceToken(int $userId): bool { return false; }
 function getDB(): PDO {
     static $pdo = null;
     if ($pdo === null) {
@@ -251,7 +255,7 @@ $startServer = static function () use ($webRoot, $serverLog, &$server, $port, $d
     putenv('TEST_GOOGLE_REQUEST_LOG=' . $requestLogPath);
     $server = proc_open(
         [PHP_BINARY, '-S', '127.0.0.1:' . $port, $webRoot . DIRECTORY_SEPARATOR . 'router.php'],
-        [0 => ['pipe', 'r'], 1 => $serverLog, 2 => $serverLog],
+        [0 => ['pipe', 'r'], 1 => ['file', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'a'], 2 => ['file', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'a']],
         $pipes,
         $webRoot
     );
@@ -299,7 +303,7 @@ $googleCallback = static function (string $code) use ($startAttempt, $request): 
         [],
         $cookie
     );
-    return [$cookie, $state, $response];
+    return [$response['cookie'] ?: $cookie, $state, $response];
 };
 $fetchUser = static function (string $whereColumn, string $value) use ($dbPath): ?array {
     if (!in_array($whereColumn, ['id', 'email', 'google_subject'], true)) {
@@ -366,16 +370,17 @@ try {
 
     [$validCookie, $validState] = $startAttempt();
     $valid = $request('/google_login.php?code=synthetic-code&state=' . $validState, [], $validCookie);
-    $assert($valid['status'] === 302 && $valid['location'] === '/verify_otp.php', 'Valid callback did not continue through the existing OTP policy.');
+    $validCookie = $valid['cookie'] ?: $validCookie;
+    $assert($valid['status'] === 302 && $valid['location'] === '/customer/dashboard.php', 'Verified non-admin callback did not complete sign-in.');
     $assert($mockRequestCount() === $beforeInvalidCallbacks + 2, 'Valid callback did not make the two mocked provider requests.');
     $validSession = $inspect($validCookie);
     $assert(($validSession['attempt'] ?? null) === null, 'Valid callback state was not consumed before provider exchange.');
-    $assert(($validSession['otp_mode'] ?? null) === 'login' && (int)($validSession['pending_user_id'] ?? 0) === 1, 'Valid callback bypassed or failed to start the existing login OTP policy.');
+    $assert(empty($validSession['otp_mode']) && (int)($validSession['user_id'] ?? 0) === 1, 'Verified Google account received redundant OTP or incorrect identity.');
     $countBeforeReplay = $mockRequestCount();
     $replay = $request('/google_login.php?code=synthetic-code&state=' . $validState, [], $validCookie);
     $assert($replay['location'] === '/login.php' && $mockRequestCount() === $countBeforeReplay, 'Consumed callback state was replayed.');
     $afterReplaySession = $inspect($validCookie);
-    $assert((int)($afterReplaySession['pending_user_id'] ?? 0) === 1, 'Rejected replay changed the existing pending authentication identity.');
+    $assert((int)($afterReplaySession['user_id'] ?? 0) === 1, 'Rejected replay changed the authenticated identity.');
 
     [$identityCookie, $identityState] = $startAttempt();
     $request('/__test_set_identity', [], $identityCookie);
@@ -391,23 +396,23 @@ try {
     $assert($mockRequestCount() === $countBeforeFinalCancel, 'Valid cancellation made a provider request.');
 
     [$changedEmailCookie, , $changedEmailResponse] = $googleCallback('return-email-changed');
-    $assert($changedEmailResponse['location'] === '/verify_otp.php', 'Returning Google identity was not resolved by stable provider ID.');
-    $assert((int)($inspect($changedEmailCookie)['pending_user_id'] ?? 0) === 1, 'Changed provider email attached the identity to a different local account.');
+    $assert($changedEmailResponse['location'] === '/customer/dashboard.php', 'Returning Google identity was not resolved by stable provider ID.');
+    $assert((int)($inspect($changedEmailCookie)['user_id'] ?? 0) === 1, 'Changed provider email attached the identity to a different local account.');
     $assert(($fetchUser('id', '1')['email'] ?? null) === 'google-user@example.invalid', 'Provider email change overwrote the local account email.');
 
     [$newUserCookie, , $newRegistration] = $googleCallback('new-registration');
-    $assert($newRegistration['location'] === '/verify_otp.php', 'Valid first-time Google registration did not reach the existing OTP step.');
+    $assert($newRegistration['location'] === '/customer/dashboard.php', 'Provider-verified first-time registration received redundant email OTP.');
     $newUserSession = $inspect($newUserCookie);
-    $newUserId = (int)($newUserSession['pending_user_id'] ?? 0);
+    $newUserId = (int)($newUserSession['user_id'] ?? 0);
     $newUser = $fetchUser('id', (string)$newUserId);
     $assert($newUserId > 0 && $newUser !== null, 'New registration did not fetch the account by its generated database ID.');
     $assert(($newUser['google_subject'] ?? null) === '234567890' && ($newUser['role'] ?? null) === 'customer', 'New account has the wrong provider identity or role.');
-    $assert((int)($newUserSession['pending_user_id'] ?? 0) === (int)$newUser['id'], 'OTP state does not reference the inserted account ID.');
+    $assert((int)($newUserSession['user_id'] ?? 0) === (int)$newUser['id'], 'Authenticated identity does not reference the inserted account ID.');
 
     [$duplicateSessionCookie, , $duplicateRegistration] = $googleCallback('new-registration');
     $duplicateSession = $inspect($duplicateSessionCookie);
-    $assert($duplicateRegistration['location'] === '/verify_otp.php', 'A second first-time sign-in did not resolve the existing provider identity: ' . json_encode([$duplicateRegistration, $duplicateSession]));
-    $assert((int)($inspect($duplicateSessionCookie)['pending_user_id'] ?? 0) === $newUserId, 'Repeated first-time callback resolved to the wrong account.');
+    $assert($duplicateRegistration['location'] === '/customer/dashboard.php', 'A second first-time sign-in did not resolve the existing provider identity.');
+    $assert((int)($inspect($duplicateSessionCookie)['user_id'] ?? 0) === $newUserId, 'Repeated first-time callback resolved to the wrong account.');
     $assert(($fetchUser('google_subject', '234567890')['id'] ?? null) == $newUserId, 'Repeated registration created a duplicate provider identity.');
 
     $invalidProfiles = [
@@ -433,8 +438,8 @@ try {
     $assert($fetchUser('google_subject', '567890123') === null, 'Email collision created a duplicate local account.');
 
     [$conflictingEmailCookie, , $conflictingEmailResponse] = $googleCallback('provider-email-collision');
-    $assert($conflictingEmailResponse['location'] === '/verify_otp.php', 'Stored provider identity was not matched independently of a changed/colliding profile email.');
-    $assert((int)($inspect($conflictingEmailCookie)['pending_user_id'] ?? 0) === 1, 'Conflicting profile email reassigned a stored provider identity.');
+    $assert($conflictingEmailResponse['location'] === '/customer/dashboard.php', 'Stored provider identity was not matched independently of a changed/colliding profile email.');
+    $assert((int)($inspect($conflictingEmailCookie)['user_id'] ?? 0) === 1, 'Conflicting profile email reassigned a stored provider identity.');
     $assert(($fetchUser('email', 'local-user@example.invalid')['google_subject'] ?? null) === null, 'Provider email collision merged or overwrote the unlinked local account.');
 
     [$suspendedCookie, , $suspendedResponse] = $googleCallback('suspended-identity');
@@ -451,16 +456,17 @@ try {
         [],
         $mailFailureCookie
     );
+    $mailFailureCookie = $mailFailureResponse['cookie'] ?: $mailFailureCookie;
     $mailFailureSession = $inspect($mailFailureCookie);
     $recoveryUser = $fetchUser('google_subject', '678901234');
-    $assert($mailFailureResponse['location'] === '/login.php', 'OTP delivery failure did not return safely to login.');
+    $assert($mailFailureResponse['location'] === '/customer/dashboard.php', 'Provider-verified sign-in unexpectedly depends on OTP email delivery.');
     $assert($recoveryUser !== null && (int)$recoveryUser['is_active'] === 1, 'OTP delivery failure did not preserve a recoverable account.');
-    $assert(empty($mailFailureSession['pending_user_id']) && empty($mailFailureSession['otp_mode']) && empty($mailFailureSession['user_id']), 'OTP delivery failure left an authentication-complete session.');
+    $assert(empty($mailFailureSession['pending_user_id']) && empty($mailFailureSession['otp_mode']) && (int)$mailFailureSession['user_id']===(int)$recoveryUser['id'], 'Provider-verified login established incorrect identity or redundant challenge.');
 
     $request('/__test_clear_mail_failure', [], $mailFailureCookie);
     [$retryCookie, , $retryResponse] = $googleCallback('otp-delivery-failure');
-    $assert($retryResponse['location'] === '/verify_otp.php', 'A linked account could not recover by restarting Google sign-in after OTP delivery failure.');
-    $assert((int)($inspect($retryCookie)['pending_user_id'] ?? 0) === (int)$recoveryUser['id'], 'OTP recovery resolved the wrong account.');
+    $assert($retryResponse['location'] === '/customer/dashboard.php', 'A linked verified account could not repeat Google sign-in.');
+    $assert((int)($inspect($retryCookie)['user_id'] ?? 0) === (int)$recoveryUser['id'], 'Returning identity resolved the wrong account.');
 
     $duplicateIdentityRejected = false;
     $constraintDb = new PDO('sqlite:' . $dbPath);
@@ -481,10 +487,11 @@ try {
         [],
         $raceCookie
     );
+    $raceCookie = $raceResponse['cookie'] ?: $raceCookie;
     $raceSession = $inspect($raceCookie);
     $raceUser = $fetchUser('google_subject', '789012345');
-    $assert($raceResponse['location'] === '/verify_otp.php', 'A competing first-time insert did not resolve to the committed provider identity.');
-    $assert($raceUser !== null && (int)($raceSession['pending_user_id'] ?? 0) === (int)$raceUser['id'], 'Concurrent registration race associated OTP with the wrong account.');
+    $assert($raceResponse['location'] === '/customer/dashboard.php', 'A competing first-time insert did not resolve to the committed provider identity.');
+    $assert($raceUser !== null && (int)($raceSession['user_id'] ?? 0) === (int)$raceUser['id'], 'Concurrent registration race associated the wrong account.');
     $raceCount = new PDO('sqlite:' . $dbPath);
     $raceCountStmt = $raceCount->prepare('SELECT COUNT(*) FROM users WHERE google_subject = ?');
     $raceCountStmt->execute(['789012345']);
@@ -502,20 +509,5 @@ try {
     fclose($serverLog);
     unset($db);
     gc_collect_cycles();
-    $safePrefix = realpath(sys_get_temp_dir()) . DIRECTORY_SEPARATOR . 'fixitpro-google-state-';
-    $resolved = realpath($tempRoot);
-    if ($resolved !== false && str_starts_with($resolved, $safePrefix)) {
-        $iterator = new RecursiveIteratorIterator(
-            new RecursiveDirectoryIterator($resolved, FilesystemIterator::SKIP_DOTS),
-            RecursiveIteratorIterator::CHILD_FIRST
-        );
-        foreach ($iterator as $item) {
-            if ($item->isDir()) {
-                rmdir($item->getPathname());
-            } else {
-                unlink($item->getPathname());
-            }
-        }
-        rmdir($resolved);
-    }
+    // Retain all isolated fixtures; this task prohibits deletion.
 }
