@@ -1,5 +1,5 @@
 %% Generated from information_schema metadata of skilledworker_backupdb on port 3307; no application rows read.
-%% Verified snapshot: 47 base tables; 89 FK constraints; 101 FK column rows.
+%% Verified snapshot: 47 base tables + 1 SQL view (48 objects); 89 FK constraints (79 single-column + 10 composite); 101 FK column rows.
 erDiagram
     account_deletion_requests {
         bigint id PK
@@ -320,3 +320,16 @@ erDiagram
     worker_unavailable_dates }o--|| worker_profiles : "fk_worker_unavailable_profile (worker_id -> id)"
     worker_verifications }o--|| worker_profiles : "worker_verifications_ibfk_1 (worker_id -> id)"
     worker_verifications }o--o| users : "worker_verifications_ibfk_2 (reviewed_by -> id)"
+    %% SQL View (1 derived read-only view; 0 base FK constraints; dashed lines denote view source dependencies)
+    worker_specific_service_eligibility {
+        int worker_id "VIEW_COL (from worker_specific_services.worker_id)"
+        int service_id "VIEW_COL (from worker_specific_services.service_id)"
+        tinyint is_eligible "COMPUTED_VIEW_COL (boolean eligibility flag)"
+    }
+    worker_specific_service_eligibility }o..|| worker_specific_services : "SQL VIEW reads approval window"
+    worker_specific_service_eligibility }o..|| service_catalog : "SQL VIEW checks active status & qualification_class"
+    worker_specific_service_eligibility }o..|| categories : "SQL VIEW checks category active status"
+    worker_specific_service_eligibility }o..|| worker_profiles : "SQL VIEW resolves worker_profiles.user_id"
+    worker_specific_service_eligibility }o..|| users : "SQL VIEW checks active & verified worker user"
+    worker_specific_service_eligibility }o..o{ worker_specific_service_credentials : "SQL VIEW EXISTS verified credential links"
+    worker_specific_service_eligibility }o..o{ worker_certifications : "SQL VIEW EXISTS approved unexpired certifications"
