@@ -184,3 +184,29 @@ body.has-sidebar .page-header h1 { font-family: 'Wix Madefor Display', sans-seri
   .admin-review-actions { min-width: 0; }
   .admin-portfolio-details > div { grid-template-columns: minmax(6rem, auto) minmax(0, 1fr); }
 }
+
+
+@media (max-width: 768px) {
+  .admin-workspace,
+  .admin-panel,
+  .admin-case-form,
+  .admin-filterbar,
+  .admin-form-grid-2 {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .admin-form-grid-2 {
+    grid-template-columns: 1fr !important;
+  }
+
+  .admin-case-form {
+    min-width: 0 !important;
+    width: 100%;
+  }
+
+  .admin-section-nav {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-inline: contain;
+  }
+}

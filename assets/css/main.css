@@ -835,6 +835,7 @@ p {
 [hidden] {
   display: none !important;
 }
+
 .form-group {
   display: flex;
   flex-direction: column;
@@ -3867,4 +3868,164 @@ textarea.form-control {
 [data-tab-viewport].is-tab-loading {
   opacity: 0.72;
   transition: opacity 120ms ease;
+}
+
+
+/* ============================================================
+   FixItPro — System-Wide GPU-Composited Motion & Pulse Layer
+   Solid surfaces only: zero gradients, blur, or decorative glow.
+   ============================================================ */
+:root {
+  --motion-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-fast: 160ms;
+  --motion-base: 200ms;
+  --motion-enter: 240ms;
+}
+
+/* Tactile press feedback on pill buttons */
+.btn {
+  transition: transform var(--motion-fast) var(--motion-ease-out),
+              background-color var(--motion-fast) var(--motion-ease-out),
+              border-color var(--motion-fast) var(--motion-ease-out),
+              color var(--motion-fast) var(--motion-ease-out);
+}
+.btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+/* Tactile hover lift gated to fine-pointer devices */
+@media (hover: hover) and (pointer: fine) {
+  .kpi-card,
+  .worker-card,
+  .category-card,
+  .admin-metric,
+  .guided-worker-card,
+  .role-select-card {
+    transition: transform var(--motion-base) var(--motion-ease-out),
+                border-color var(--motion-base) var(--motion-ease-out),
+                background-color var(--motion-base) var(--motion-ease-out);
+  }
+  .kpi-card:hover,
+  .worker-card:hover,
+  .category-card:hover,
+  .admin-metric:hover,
+  .guided-worker-card:hover,
+  .role-select-card:hover {
+    transform: translateY(-2px);
+    border-color: var(--color-primary);
+  }
+}
+
+/* Choreographed 240ms fade-and-rise with 40ms stagger */
+@keyframes fxFadeRise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.fx-stagger-item {
+  animation: fxFadeRise var(--motion-enter) var(--motion-ease-out) both;
+  animation-delay: calc(var(--stagger-index, 0) * 40ms);
+}
+
+/* Scale-fade transition for dropdown comboboxes & popovers */
+@keyframes fxPanelPop {
+  from {
+    opacity: 0;
+    transform: scale(0.98) translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.fx-combobox-panel:not([hidden]),
+.fx-popover-menu:not([hidden]) {
+  transform-origin: top center;
+  animation: fxPanelPop var(--motion-fast) var(--motion-ease-out) both;
+}
+
+/* Subtle tabular price update highlight on estimator */
+@keyframes fxPriceBump {
+  0% { transform: scale(1); }
+  40% { transform: scale(1.04); color: var(--color-primary-text); }
+  100% { transform: scale(1); }
+}
+
+.live-quote-estimator-range.fx-price-bump {
+  animation: fxPriceBump 220ms var(--motion-ease-out);
+}
+
+/* Crisp 2px solid expanding live status pulse rings (zero blur/glow) */
+@keyframes fxPulseRing {
+  0% {
+    transform: scale(1);
+    opacity: 0.6;
+  }
+  100% {
+    transform: scale(1.8);
+    opacity: 0;
+  }
+}
+
+.fx-pulse-dot {
+  position: relative;
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.fx-pulse-dot::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  animation: fxPulseRing 1.6s var(--motion-ease-out) infinite;
+  pointer-events: none;
+}
+.fx-pulse-online {
+  background: #059669;
+  color: #059669;
+}
+.fx-pulse-enroute {
+  background: #EA580C;
+  color: #EA580C;
+}
+
+/* Smooth mobile sidebar drawer slide */
+@media (max-width: 992px) {
+  .sidebar {
+    transition: transform 220ms var(--motion-ease-out);
+    will-change: transform;
+  }
+}
+
+/* Full reduced-motion parity across all motion, pulse, and route animations */
+@media (prefers-reduced-motion: reduce) {
+  .fx-stagger-item,
+  .fx-combobox-panel:not([hidden]),
+  .fx-popover-menu:not([hidden]),
+  .live-quote-estimator-range.fx-price-bump,
+  .fx-pulse-dot::after,
+  .fx-pin-pulse::after,
+  .fx-route-line {
+    animation: none !important;
+  }
+  .btn:active:not(:disabled),
+  .kpi-card:hover,
+  .worker-card:hover,
+  .category-card:hover,
+  .admin-metric:hover,
+  .guided-worker-card:hover,
+  .role-select-card:hover {
+    transform: none !important;
+  }
 }

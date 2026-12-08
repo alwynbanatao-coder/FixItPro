@@ -319,11 +319,15 @@ include __DIR__ . '/includes/header.php';
   .chat-workspace.has-active-thread .chat-inbox-pane {
     display: none;
   }
+  .chat-workspace.has-active-thread .chat-thread-pane {
+    animation: fxFadeRise 200ms var(--motion-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  }
   .chat-mobile-back {
     display: inline-flex;
     flex-shrink: 0;
     white-space: nowrap;
-    padding: 0 0.65rem;
+    min-height: 44px;
+    padding: 0 0.75rem;
   }
   .messenger-header {
     flex-wrap: wrap;
@@ -334,7 +338,12 @@ include __DIR__ . '/includes/header.php';
     padding: 0.9rem;
   }
   .messenger-input-bar {
-    padding: 0.65rem 0.85rem;
+    padding: 0.65rem 0.85rem calc(0.65rem + env(safe-area-inset-bottom, 0px));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-workspace.has-active-thread .chat-thread-pane {
+    animation: none !important;
   }
 }
 </style>

@@ -163,12 +163,11 @@ body .otp-wrapper { min-height: 0; display: grid; align-items: stretch; justify-
   .auth-entry, .auth-secondary, .otp-wrapper { width: 100%; margin: 0; border: 0; border-radius: 0; box-shadow: none; }
   body:has(.auth-entry, .auth-secondary, .otp-wrapper) :is(.auth-entry, .auth-secondary, .otp-wrapper) { margin-top: 64px; }
   .auth-entry .auth-panel-form, .auth-secondary-body, .otp-container { padding: 1.5rem 1rem 2.5rem; }
-  .auth-entry .role-cards-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
-  .auth-entry .role-select-card { padding: .75rem; }
-  .auth-entry .role-select-card .role-desc { font-size: .7rem; }
+  .auth-entry .role-cards-grid { grid-template-columns: 1fr; gap: .65rem; }
+  .auth-entry .role-select-card { padding: .85rem 1rem; }
+  .auth-entry .role-select-card .role-desc { font-size: .8rem; display: block; }
   .auth-entry .mobile-auth-header { display:none; }
   .auth-entry #roleSelectorGrid .role-select-card { min-height:4.5rem; }
-  .auth-entry #roleSelectorGrid .role-desc { display:none; }
   .auth-entry :is(#loginForm, #registerForm) .form-group { margin-bottom:.75rem; }
   .auth-entry .auth-header { margin-bottom:1rem; }
   .auth-entry .role-select-card { min-height:5rem; }

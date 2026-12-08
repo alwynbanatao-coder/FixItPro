@@ -15,7 +15,7 @@ $bookingId = (int)($_GET['id'] ?? 0);
 $scopeSql = BookingPricing::serviceScopeSql('b', 'c');
 $stmt = $pdo->prepare("
     SELECT b.*, {$scopeSql} AS cat_name, c.icon AS cat_icon,
-           u.name AS worker_name, u.phone AS worker_phone,
+           u.name AS worker_name, u.phone AS worker_phone, u.avatar AS worker_avatar,
            u.is_active AS worker_active,
            COALESCE(
                (SELECT ROUND(AVG(r.rating), 2) FROM reviews r WHERE r.worker_id = u.id AND " . SpecificQuoteReviewService::publishedWorkerReviewSql($pdo, 'r') . "),
@@ -1129,47 +1129,121 @@ window.addEventListener('pagehide', () => {
     border-color: rgba(245,158,11,0.3);
   }
   .tracking-live-badge .pulse-dot {
+    position: relative;
     width: 8px;
     height: 8px;
     border-radius: 50%;
     background: currentColor;
   }
+  .tracking-live-badge.live .pulse-dot::after {
+    content: '';
+    position: absolute;
+    inset: -3px;
+    border-radius: 50%;
+    border: 2px solid currentColor;
+    animation: fxPulseRing 1.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  }
 
-  .recenter-btn-float {
+  .tracking-map-controls {
     position: absolute;
     top: 1rem;
     right: 1rem;
     z-index: 500;
-    width: 44px;
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+  }
+  .recenter-btn-float {
+    position: static;
+    min-width: 44px;
     height: 44px;
-    border-radius: 50%;
+    border-radius: 9999px;
     border: 1px solid var(--border);
     background: var(--bg-card);
     color: var(--text-primary);
     box-shadow: var(--shadow-md);
-    display: flex;
+    display: inline-flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    transition: background-color 0.2s ease;
+    transition: background-color 0.2s ease, transform 0.16s ease;
   }
   .recenter-btn-float:hover {
     background: var(--bg-card-hover, var(--bg-secondary));
   }
+  .track-expand-btn {
+    min-height: 44px;
+    padding: 0 0.9rem;
+    border-radius: 9999px;
+    border: 1px solid var(--border);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-md);
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    display: none;
+    align-items: center;
+    gap: 0.35rem;
+  }
+  .milestone-track-progress {
+    transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  @keyframes fxTrackRouteDash {
+    to { stroke-dashoffset: -36; }
+  }
+  .fx-route-line {
+    stroke-dasharray: 10 8;
+    animation: fxTrackRouteDash 1.2s linear infinite;
+  }
+  .fx-pin-pulse {
+    position: relative;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    border: 3px solid #FFFFFF;
+    background: #EA580C;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.28);
+  }
+  .fx-pin-pulse::after {
+    content: '';
+    position: absolute;
+    inset: -5px;
+    border-radius: 50%;
+    border: 2px solid #EA580C;
+    animation: fxPulseRing 1.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+    pointer-events: none;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .fx-route-line,
+    .fx-pin-pulse::after,
+    .tracking-live-badge.live .pulse-dot::after {
+      animation: none !important;
+    }
+    .milestone-track-progress {
+      transition: none !important;
+    }
+  }
 
   @media (max-width: 768px) {
     .tracking-map-shell {
-      grid-template-rows: clamp(260px, 42vh, 380px) auto;
+      grid-template-rows: clamp(230px, 36vh, 300px) auto;
+    }
+    .tracking-map-shell.is-map-expanded {
+      grid-template-rows: 62vh auto;
+    }
+    .track-expand-btn {
+      display: inline-flex;
     }
     .tracking-bottom-sheet {
       padding: .875rem;
     }
-    .tracking-live-badge { top: .75rem; left: .75rem; max-width: calc(100% - 5rem); letter-spacing: normal; }
-    .recenter-btn-float { top: .75rem; right: .75rem; }
+    .tracking-live-badge { top: .75rem; left: .75rem; max-width: calc(100% - 10rem); letter-spacing: normal; }
+    .tracking-map-controls { top: .75rem; right: .75rem; }
   }
 </style>
 
-<div class="tracking-map-shell">
+<div class="tracking-map-shell" id="trackingMapShell">
   <div id="trackMap" class="skeleton"></div>
 
   <!-- Live status badge -->
@@ -1178,10 +1252,13 @@ window.addEventListener('pagehide', () => {
     <span id="liveBadgeText">Connecting…</span>
   </div>
 
-  <!-- Recenter floating control -->
-  <button class="recenter-btn-float" id="recenterMap" type="button" aria-label="Recenter live map" title="Recenter on worker and address">
-    <?= svgIcon('target', 20) ?>
-  </button>
+  <!-- Floating map controls: Expand Map (mobile) + Recenter -->
+  <div class="tracking-map-controls">
+    <button class="track-expand-btn" id="expandTrackMap" type="button" aria-expanded="false">Expand Map</button>
+    <button class="recenter-btn-float" id="recenterMap" type="button" aria-label="Recenter live map" title="Recenter on worker and address">
+      <?= svgIcon('target', 20) ?>
+    </button>
+  </div>
 
   <section class="tracking-bottom-sheet" aria-labelledby="trackingWorkerName">
 
@@ -1266,7 +1343,7 @@ window.addEventListener('pagehide', () => {
         <div class="tracking-detail-values">
           <?php if ($currentKey === 'accepted'): ?>
             <span id="trackingState" role="status" aria-live="polite">Waiting for first location…</span>
-            <span style="font-size:0.82rem;color:var(--text-secondary);font-weight:600;" id="distanceValue"><?= $booking['lat'] !== null && $booking['lng'] !== null ? 'Distance available when worker location arrives' : 'Destination coordinates unavailable' ?></span>
+            <span style="font-size:0.82rem;color:var(--text-secondary);font-weight:600;font-variant-numeric:tabular-nums;" id="distanceValue"><?= $booking['lat'] !== null && $booking['lng'] !== null ? 'Distance available when worker location arrives' : 'Destination coordinates unavailable' ?></span>
             <small id="trackingFreshness" role="status" style="flex-basis:100%;color:var(--text-secondary)">No fresh GPS update received yet.</small>
             <small id="trackingConnectionNote" role="status" style="flex-basis:100%;color:var(--text-secondary)">The worker must keep the booking page visible; background or locked-screen updates may be delayed.</small>
             <button id="customerTrackingRetry" type="button" class="btn btn-ghost btn-sm">Refresh location</button>
@@ -1308,8 +1385,32 @@ if (typeof L === 'undefined') {
   retry.textContent = 'Reload tracking page';
   retry.addEventListener('click', () => location.reload());
 } else {
-const map = L.map('trackMap', { zoomControl: false });
-L.control.zoom({ position: 'topright' }).addTo(map);
+const isCoarseTrackPointer = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+const map = L.map('trackMap', {
+  zoomControl: false,
+  scrollWheelZoom: false,
+  dragging: !isCoarseTrackPointer,
+  touchZoom: !isCoarseTrackPointer
+});
+L.control.zoom({ position: 'bottomright' }).addTo(map);
+
+const expandTrackBtn = document.getElementById('expandTrackMap');
+const trackShell = document.getElementById('trackingMapShell');
+if (expandTrackBtn && trackShell) {
+  expandTrackBtn.addEventListener('click', () => {
+    const expanded = trackShell.classList.toggle('is-map-expanded');
+    expandTrackBtn.setAttribute('aria-expanded', String(expanded));
+    expandTrackBtn.textContent = expanded ? 'Collapse Map' : 'Expand Map';
+    if (expanded) {
+      map.dragging?.enable();
+      map.touchZoom?.enable();
+    } else if (isCoarseTrackPointer) {
+      map.dragging?.disable();
+      map.touchZoom?.disable();
+    }
+    setTimeout(() => { map.invalidateSize(); if (workerMarker) fitTrackingView(); }, 120);
+  });
+}
 
 // Define map layer variables globally
 let currentTileLayer = null;
@@ -1336,25 +1437,55 @@ const hasServiceCoordinates = Number.isFinite(BOOKING_LAT) && Number.isFinite(BO
 const mapCenter = hasServiceCoordinates ? [BOOKING_LAT, BOOKING_LNG] : [10.6765, 122.9509];
 map.setView(mapCenter, 14);
 
-// Customer pin
+// Customer pin (#EA580C active destination with solid 2px pulse ring)
 const customerIcon = L.divIcon({
-  html: '<div style="background:#3B82F6;width:18px;height:18px;border-radius:50%;border:3px solid #fff;box-shadow:0 0 12px rgba(59,130,246,.6)"></div>',
-  className: '', iconAnchor: [9, 9]
+  html: '<div class="fx-pin-pulse" aria-hidden="true"></div>',
+  className: '', iconSize: [18, 18], iconAnchor: [9, 9]
 });
 if (hasServiceCoordinates) {
   L.marker([BOOKING_LAT, BOOKING_LNG], { icon: customerIcon }).addTo(map)
     .bindPopup('<strong><?= addslashes(svgIcon("pin", 14)) ?> Service Address</strong>');
 }
 
-// Worker marker icons
+// Worker marker icons (real photo or initials fallback, never numbers)
+const workerAvatarUrl = <?= json_encode(!empty($booking['worker_avatar']) ? (BASE_URL . '/' . ltrim((string)$booking['worker_avatar'], '/')) : '', JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+const workerPhotoName = <?= json_encode((string)$booking['worker_name'], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
 function makeWorkerIcon(state) {
+  if (window.FixItMap && typeof window.FixItMap.workerPhotoIcon === 'function') {
+    const icon = window.FixItMap.workerPhotoIcon({
+      name: workerPhotoName,
+      avatar: workerAvatarUrl,
+      is_available: state === 'live'
+    });
+    if (state === 'live' && icon.options?.html instanceof HTMLElement) {
+      icon.options.html.classList.add('is-enroute');
+    }
+    return icon;
+  }
   return L.divIcon({
     html: '<div class="tracking-worker-marker ' + (state === 'live' ? 'live' : 'stale') + '"></div>',
     className: '', iconAnchor: [10, 10]
   });
 }
 let workerMarker = null;
+let routePolyline = null;
 let firstWorkerFit = false;
+
+function updateRouteLine(wLat, wLng) {
+  if (!hasServiceCoordinates) return;
+  const pts = [[wLat, wLng], [BOOKING_LAT, BOOKING_LNG]];
+  if (!routePolyline) {
+    routePolyline = L.polyline(pts, {
+      color: '#EA580C',
+      weight: 3.5,
+      opacity: 0.9,
+      className: 'fx-route-line',
+      interactive: false
+    }).addTo(map);
+  } else {
+    routePolyline.setLatLngs(pts);
+  }
+}
 
 setTimeout(() => map.invalidateSize(), 0);
 window.addEventListener('resize', () => { map.invalidateSize(); if (workerMarker) requestAnimationFrame(fitTrackingView); });
@@ -1423,10 +1554,13 @@ function clearWorkerLocation() {
   animFrame = null;
   if (workerMarker) map.removeLayer(workerMarker);
   workerMarker = null;
+  if (routePolyline) map.removeLayer(routePolyline);
+  routePolyline = null;
 }
 function setWorkerLocation(result) {
   if (!workerMarker) {
     workerMarker = L.marker([result.lat,result.lng], {icon:makeWorkerIcon('live')}).addTo(map);
+    updateRouteLine(result.lat, result.lng);
     if (hasServiceCoordinates && !firstWorkerFit) {
       firstWorkerFit = true;
       requestAnimationFrame(fitTrackingView);
@@ -1439,7 +1573,13 @@ function setWorkerLocation(result) {
         if (animFrame) cancelAnimationFrame(animFrame);
         animFrame = null;
         workerMarker.setLatLng([result.lat,result.lng]);
-      } else smoothMoveMarker(workerMarker,result.lat,result.lng,600);
+        updateRouteLine(result.lat, result.lng);
+      } else if (window.FixItMap && typeof window.FixItMap.animateMarkerTo === 'function') {
+        window.FixItMap.animateMarkerTo(workerMarker, result.lat, result.lng, 750, updateRouteLine);
+      } else {
+        smoothMoveMarker(workerMarker,result.lat,result.lng,750);
+        updateRouteLine(result.lat, result.lng);
+      }
     }
   }
   const popup = document.createElement('span');

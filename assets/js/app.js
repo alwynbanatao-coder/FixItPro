@@ -2114,10 +2114,34 @@ window.SW = {
     }
 
     window.FixItInitComboboxes = initSearchableSelects;
+    function initMotionChoreography(root = document) {
+      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      const groups = root.querySelectorAll('.kpi-grid, .admin-metric-strip, .recent-bookings-list, .worker-job-list');
+      groups.forEach(group => {
+        Array.from(group.children).slice(0, 8).forEach((child, idx) => {
+          if (child.dataset.fxStaggered) return;
+          child.dataset.fxStaggered = '1';
+          child.style.setProperty('--stagger-index', String(idx));
+          child.classList.add('fx-stagger-item');
+        });
+      });
+      root.querySelectorAll('.live-quote-estimator-range').forEach(rangeEl => {
+        if (rangeEl.dataset.fxPriceObserved) return;
+        rangeEl.dataset.fxPriceObserved = '1';
+        const obs = new MutationObserver(() => {
+          rangeEl.classList.remove('fx-price-bump');
+          void rangeEl.offsetWidth;
+          rangeEl.classList.add('fx-price-bump');
+        });
+        obs.observe(rangeEl, { childList: true, characterData: true, subtree: true });
+      });
+    }
+
     if (document.readyState === 'loading') {
-      document.addEventListener('DOMContentLoaded', () => { initSearchableSelects(); initPopoverMenus(); });
+      document.addEventListener('DOMContentLoaded', () => { initSearchableSelects(); initPopoverMenus(); initMotionChoreography(); });
     } else {
       initSearchableSelects();
       initPopoverMenus();
+      initMotionChoreography();
     }
   })();

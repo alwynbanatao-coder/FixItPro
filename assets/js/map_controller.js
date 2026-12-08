@@ -139,5 +139,39 @@ window.FixItMap = (function () {
     return () => cleanups.forEach(cleanup => cleanup());
   }
 
-  return { spiderfyItems, attachTileLayer, bindCardMarkerSync, workerPortrait, workerPhotoIcon };
+  const markerFrames = new WeakMap();
+  function animateMarkerTo(marker, targetLat, targetLng, durationMs = 750, onStep = null) {
+    if (!marker || !Number.isFinite(targetLat) || !Number.isFinite(targetLng)) return;
+    const prevFrame = markerFrames.get(marker);
+    if (prevFrame) cancelAnimationFrame(prevFrame);
+
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      marker.setLatLng([targetLat, targetLng]);
+      if (typeof onStep === 'function') onStep(targetLat, targetLng);
+      return;
+    }
+
+    const start = marker.getLatLng();
+    const startLat = start.lat;
+    const startLng = start.lng;
+    const duration = Math.max(250, Math.min(1200, Number(durationMs) || 750));
+    const startedAt = performance.now();
+
+    function tick(now) {
+      const progress = Math.min((now - startedAt) / duration, 1);
+      const eased = 1 - Math.pow(1 - progress, 3); // cubic ease-out
+      const lat = startLat + (targetLat - startLat) * eased;
+      const lng = startLng + (targetLng - startLng) * eased;
+      marker.setLatLng([lat, lng]);
+      if (typeof onStep === 'function') onStep(lat, lng);
+      if (progress < 1) {
+        markerFrames.set(marker, requestAnimationFrame(tick));
+      } else {
+        markerFrames.delete(marker);
+      }
+    }
+    markerFrames.set(marker, requestAnimationFrame(tick));
+  }
+
+  return { spiderfyItems, attachTileLayer, bindCardMarkerSync, workerPortrait, workerPhotoIcon, animateMarkerTo };
 })();
