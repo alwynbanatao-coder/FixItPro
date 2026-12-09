@@ -6,7 +6,7 @@ trait BookingCancellationActions
     public function changeCancellation(int $bookingId, string $action, array $input): string
     {
         return $this->atomically(function () use ($bookingId, $action, $input): string {
-            $booking = $this->lockBookingForUpdate($bookingId);
+            $booking = $this->lockBookingForUpdate($bookingId, true);
             if (!$booking) throw new DomainException(BookingCancellation::NO_ACCESS, 403);
             return $this->applyCancellation($booking, $action, $input);
         });

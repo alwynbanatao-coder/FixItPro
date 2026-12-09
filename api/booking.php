@@ -109,7 +109,7 @@ if ($action === 'escalate_pending_ack' && ($booking['booking_model'] ?? 'legacy_
 }
 
 if (($booking['booking_model'] ?? 'legacy_hourly') === 'specific_quote') {
-    $phase4aActions = ['request_travel_readiness','confirm_travel_readiness','withdraw_travel_readiness','start_travel','cancel','emergency_withdraw','report_travel_eta','choose_delay_remedy','confirm_worker_arrival','confirm_customer_arrival','acknowledge_customer_safety','acknowledge_worker_safety','start','submit_completion_report','confirm_completion','dispute_completion','report_no_show','report_false_arrival','dispute_incident','propose_settlement','approve_settlement','reject_settlement','dispute_settlement','submit_specific_review','escalate_pending_ack','reschedule','accept_reschedule','reject_reschedule'];
+    $phase4aActions = ['request_travel_readiness','confirm_travel_readiness','withdraw_travel_readiness','start_travel','cancel','emergency_withdraw','report_travel_eta','choose_delay_remedy','confirm_worker_arrival','confirm_customer_arrival','acknowledge_customer_safety','acknowledge_worker_safety','start','submit_completion_report','confirm_completion','dispute_completion','report_no_show','report_false_arrival','dispute_incident','propose_settlement','approve_settlement','reject_settlement','dispute_settlement','submit_specific_review','escalate_pending_ack','reschedule','accept_reschedule','reject_reschedule','request_cancellation','request_early_termination','agree_cancellation','dispute_cancellation','withdraw_cancellation','cancellation_statement','resolve_cancellation'];
     if (!in_array($action, $phase4aActions, true)) {
         flash('error', 'Specific-service quotation bookings cannot use legacy booking lifecycle actions.');
         if (BookingPricing::specificQuoteEnabled($pdo)) {
@@ -282,6 +282,20 @@ if (($booking['booking_model'] ?? 'legacy_hourly') === 'specific_quote') {
                 } else {
                     flash('success', 'The proposal was rejected. The original appointment remains reserved and confirmed.');
                 }
+                break;
+            case 'request_cancellation':
+            case 'request_early_termination':
+            case 'agree_cancellation':
+            case 'dispute_cancellation':
+            case 'withdraw_cancellation':
+            case 'cancellation_statement':
+            case 'resolve_cancellation':
+                (new BookingService($pdo, $userId, $role))->changeCancellation($bookingId, $action, $_POST);
+                if ($role === ROLE_ADMIN && $action === 'resolve_cancellation'
+                    && BookingCancellation::installed($pdo) && BookingCancellation::isGoverned($booking) && !$pdo->inTransaction()) {
+                    deliverBookingNotificationOutbox($pdo);
+                }
+                flash('success', 'Cancellation case updated.');
                 break;
         }
     } catch (Throwable $e) {

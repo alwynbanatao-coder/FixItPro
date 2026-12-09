@@ -57,8 +57,9 @@ window.FixItDiscoveryMount = function () {
     const quantitySection = document.getElementById('step2QuantitiesList')?.closest('fieldset');
     const scheduleSection = document.getElementById('step2SchedulingMode')?.closest('fieldset');
     const notesSection = document.getElementById('step2Notes')?.closest('.form-group');
+    const photoSection = document.getElementById('step2JobPhoto')?.closest('.form-group');
     const dateSection = document.getElementById('step2DatePicker')?.parentElement?.parentElement;
-    const addressSection = document.getElementById('step2Barangay')?.parentElement?.parentElement;
+    const addressSection = document.getElementById('step2Barangay')?.closest('.form-group')?.parentElement;
     const landmarkSection = document.getElementById('step2Landmark')?.closest('.form-group');
     const recipientSection = document.getElementById('step2RecipientType')?.closest('.form-group');
     const recipientFields = document.getElementById('step2OtherRecipientFields');
@@ -78,6 +79,7 @@ window.FixItDiscoveryMount = function () {
     moveForSubmission(destinationSection, detailSections);
     moveForSubmission(scheduleSection, detailSections);
     moveForSubmission(notesSection, detailSections);
+    moveForSubmission(photoSection, detailSections);
     const makeGroup = (className, title, nodes) => {
         const group = document.createElement('section');
         group.className = className;
@@ -108,7 +110,7 @@ window.FixItDiscoveryMount = function () {
         locationActions.appendChild(button);
         return button;
     };
-    const applyDestinationPin = (lat, lng, confirmed) => {
+    const applyDestinationPin = (lat, lng, confirmed, shouldAutofill = false) => {
         const latField = document.getElementById('step2LatInput');
         const lngField = document.getElementById('step2LngInput');
         if (latField) latField.value = String(lat);
@@ -122,9 +124,12 @@ window.FixItDiscoveryMount = function () {
         customerMarker?.setLatLng([lat, lng]).setOpacity(1);
         updateStatusLine(lat, lng, 'Service destination pin');
         relockStepsAfterStep1();
+        if (shouldAutofill) destPinAutofill?.lookup(Number(lat), Number(lng));
     };
     const savedButton = locationButton('Use saved address', () => {
-        document.getElementById('step2Barangay').value = savedAddress.barangay;
+        const brgyEl = document.getElementById('step2Barangay');
+        brgyEl.value = savedAddress.barangay;
+        window.FixItPinAutofill?.syncSelectDisplay?.(brgyEl);
         document.getElementById('step2Street').value = savedAddress.street;
         document.getElementById('step2Landmark').value = savedAddress.landmark;
         applyDestinationPin(savedAddress.lat, savedAddress.lng, true);
@@ -132,6 +137,8 @@ window.FixItDiscoveryMount = function () {
     savedButton.disabled = form.dataset.hasSavedPin !== '1';
     locationButton('Enter another address', () => {
         ['step2Barangay', 'step2Street', 'step2Landmark'].forEach(id => { document.getElementById(id).value = ''; });
+        window.FixItPinAutofill?.syncSelectDisplay?.(document.getElementById('step2Barangay'));
+        destPinAutofill?.cancel();
         ['step2LatInput', 'step2LngInput', 'discoveryLatInput', 'discoveryLngInput'].forEach(id => { document.getElementById(id).value = ''; });
         document.getElementById('step2PinConfirmed').checked = false;
         destMarker?.setOpacity(0);
@@ -149,7 +156,8 @@ window.FixItDiscoveryMount = function () {
             const { latitude, longitude } = position.coords;
             if (!isInBacolod(latitude, longitude)) { showStep2Error('Your current location is outside Bacolod City. Enter a service address and tap the map.'); return; }
             ['step2Barangay', 'step2Street', 'step2Landmark'].forEach(id => { document.getElementById(id).value = ''; });
-            applyDestinationPin(latitude.toFixed(6), longitude.toFixed(6), true);
+            window.FixItPinAutofill?.syncSelectDisplay?.(document.getElementById('step2Barangay'));
+            applyDestinationPin(latitude.toFixed(6), longitude.toFixed(6), true, true);
             document.getElementById('step2Barangay')?.focus();
         }, () => {
             currentButton.disabled = false;
@@ -160,7 +168,7 @@ window.FixItDiscoveryMount = function () {
     const specificDateField = document.getElementById('discoveryDateInput')?.closest('.filter-item-wrap');
     const specificTimeField = document.getElementById('discoverySlotInput')?.closest('.filter-item-wrap');
     makeGroup('unified-schedule', 'Preferred schedule', [scheduleSection, specificDateField, specificTimeField]);
-    makeGroup('unified-description', 'Job description', [notesSection]);
+    makeGroup('unified-description', 'Job description', [notesSection, photoSection]);
     const step1ActionWrap = step1Action?.closest('.discover-toolbar-cta');
     if (step1ActionWrap) detailSections.after(step1ActionWrap);
     if (dateSection) dateSection.hidden = true; // worker-specific suggestion state
@@ -191,7 +199,15 @@ window.FixItDiscoveryMount = function () {
     step1Error.setAttribute('role', 'alert');
     detailSections.before(step1Error);
 
-    const boundary = JSON.parse(document.getElementById('discoveryConfig')?.textContent || '{}').boundary || [];
+    const parsedDiscoveryConfig = JSON.parse(document.getElementById('discoveryConfig')?.textContent || '{}');
+    const boundary = parsedDiscoveryConfig.boundary || [];
+    const destPinAutofill = window.FixItPinAutofill?.create({
+        barangaySelect: document.getElementById('step2Barangay'),
+        streetInput: document.getElementById('step2Street'),
+        landmarkInput: document.getElementById('step2Landmark'),
+        barangayCoordinates: parsedDiscoveryConfig.barangays || {},
+        statusEl: document.getElementById('step2PinAutofillStatus')
+    }) || null;
     const BACOLOD = [10.6765, 122.9509];
     const INITIAL_LAT = Number.parseFloat(form.dataset.initialLat || '') || BACOLOD[0];
     const INITIAL_LNG = Number.parseFloat(form.dataset.initialLng || '') || BACOLOD[1];
@@ -215,6 +231,7 @@ window.FixItDiscoveryMount = function () {
 
     const svgNS = 'http://www.w3.org/2000/svg';
     function createPinIcon(color, label) {
+        if (window.FixItMap?.pinIcon) return window.FixItMap.pinIcon(color);
         if (!window.L) return null;
         const svg = document.createElementNS(svgNS, 'svg');
         svg.setAttribute('width', '28');
@@ -461,11 +478,13 @@ window.FixItDiscoveryMount = function () {
         const date = document.getElementById('step2DatePicker');
         const slot = document.getElementById('step2SlotPicker');
         const help = document.getElementById('step2SchedulingHelp');
+        const specificRow = document.getElementById('step2SpecificDateTimeRow');
         const flexible = mode !== 'specific';
 
         document.getElementById('discoveryDateInput')?.closest('.filter-item-wrap')?.toggleAttribute('hidden', mode !== 'specific');
         document.getElementById('discoverySlotInput')?.closest('.filter-item-wrap')?.toggleAttribute('hidden', mode !== 'specific');
 
+        if (specificRow) specificRow.hidden = mode !== 'specific';
         if (preferredFields) preferredFields.hidden = mode !== 'preferred_period';
         if (preferredDate) preferredDate.disabled = mode !== 'preferred_period';
         if (preferredPeriod) preferredPeriod.disabled = mode !== 'preferred_period';
@@ -478,7 +497,7 @@ window.FixItDiscoveryMount = function () {
                     ? 'Choose a preferred date and 30-minute start time. We’ll check the worker’s full appointment availability.'
                     : mode === 'preferred_period'
                         ? 'Choose your preferred date and time of day, then review the suggested appointment times.'
-                        : 'We’ll suggest the next eligible times based on this worker’s schedule. No appointment is reserved yet.';
+                        : 'Automatically finds the soonest open slot (as early as 1 hour from now for online workers). No appointment is reserved until you accept a quotation.';
         }
         if (mode !== 'preferred_period') {
             if (preferredDate) preferredDate.value = '';
@@ -486,6 +505,9 @@ window.FixItDiscoveryMount = function () {
         }
         syncRequestedAtFromSelection();
         if (clearSelection) resetScheduleSuggestions();
+        if (clearSelection && mode === 'next_available' && selectedWorker) {
+            findAppointmentSuggestions();
+        }
     }
 
     function selectSuggestedAppointment(suggestion, buttons) {
@@ -586,7 +608,7 @@ window.FixItDiscoveryMount = function () {
                 option.dataset.scheduledAt = choice.scheduled_at;
                 option.setAttribute('aria-pressed', 'false');
                 const label = document.createElement('strong');
-                label.textContent = choice.kind === 'alternative' ? 'Alternative' : (mode === 'next_available' ? 'Next available' : 'Preferred');
+                label.textContent = choice.kind === 'alternative' ? 'Alternative' : (mode === 'next_available' ? 'Earliest available' : 'Preferred');
                 const time = document.createElement('span');
                 time.textContent = choice.label;
                 option.append(label, time);
@@ -864,6 +886,20 @@ window.FixItDiscoveryMount = function () {
         if (notesBox) {
             notesBox.textContent = document.getElementById('step2Notes')?.value || '';
         }
+        const photoSummary = document.getElementById('step3ReviewPhoto');
+        const photoInput = document.getElementById('step2JobPhoto');
+        if (photoSummary) {
+            const file = photoInput?.files?.[0];
+            if (file) {
+                const kb = file.size / 1024;
+                const sz = kb >= 1024 ? (kb / 1024).toFixed(2) + ' MB' : Math.max(1, Math.round(kb)) + ' KB';
+                photoSummary.textContent = `Attached photo: ${file.name} (${sz})`;
+                photoSummary.hidden = false;
+            } else {
+                photoSummary.textContent = '';
+                photoSummary.hidden = true;
+            }
+        }
     }
 
     function highlightWorker(workerId, active) {
@@ -973,7 +1009,11 @@ window.FixItDiscoveryMount = function () {
                 ? w.match_reasons.filter(reason => typeof reason === 'string' && reason.trim())
                 : [];
             let matchReasonsDisclosure = null;
+            let matchStrip = null;
             if (reasons.length) {
+                matchStrip = document.createElement('p');
+                matchStrip.className = 'fx-dss-match-strip';
+                matchStrip.textContent = reasons.slice(0, 2).join(' · ');
                 matchReasonsDisclosure = document.createElement('details');
                 matchReasonsDisclosure.className = 'guided-worker-match-reasons';
                 const summary = document.createElement('summary');
@@ -1028,6 +1068,7 @@ window.FixItDiscoveryMount = function () {
             card.addEventListener('mouseleave', () => highlightWorker(w.id, false));
 
             card.append(header, scheduleLine);
+            if (matchStrip) card.appendChild(matchStrip);
             if (matchReasonsDisclosure) card.appendChild(matchReasonsDisclosure);
             card.append(pricesBox, actions);
             list.appendChild(card);
@@ -1210,7 +1251,7 @@ window.FixItDiscoveryMount = function () {
                 return;
             }
             setNotice('');
-            applyDestinationPin(lat.toFixed(6), lng.toFixed(6), true);
+            applyDestinationPin(lat.toFixed(6), lng.toFixed(6), true, true);
             goToStep(1);
         });
     }
@@ -1229,7 +1270,19 @@ window.FixItDiscoveryMount = function () {
             destMarker = L.marker([lat, lng], {
                 icon: createPinIcon('#EA580C', null),
                 title: 'Service destination',
+                draggable: true
             }).addTo(destMap);
+            destMarker.on('dragend', () => {
+                const pos = destMarker.getLatLng();
+                if (!isInBacolod(pos.lat, pos.lng)) {
+                    showStep2Error('Service destination pin must stay within Bacolod City boundaries.');
+                    const prevLat = Number.parseFloat(latField.value) || lat;
+                    const prevLng = Number.parseFloat(lngField.value) || lng;
+                    destMarker.setLatLng([prevLat, prevLng]);
+                    return;
+                }
+                applyDestinationPin(pos.lat.toFixed(6), pos.lng.toFixed(6), true, true);
+            });
             if (!HAS_SAVED_PIN) destMarker.setOpacity(0);
             destMap.on('click', ev => {
                 const { lat: cLat, lng: cLng } = ev.latlng;
@@ -1242,7 +1295,7 @@ window.FixItDiscoveryMount = function () {
                     notice.hidden = true;
                     notice.textContent = '';
                 }
-                applyDestinationPin(cLat.toFixed(6), cLng.toFixed(6), true);
+                applyDestinationPin(cLat.toFixed(6), cLng.toFixed(6), true, true);
             });
             document.getElementById('placeDestinationPin')?.addEventListener('click', () => {
                 const center = destMap.getCenter();
@@ -1250,7 +1303,7 @@ window.FixItDiscoveryMount = function () {
                     showStep2Error('Service destination pin must stay within Bacolod City boundaries.');
                     return;
                 }
-                applyDestinationPin(center.lat.toFixed(6), center.lng.toFixed(6), true);
+                applyDestinationPin(center.lat.toFixed(6), center.lng.toFixed(6), true, true);
             }, { signal: lifecycle.signal });
             const bindExpandToggle = (btnId, targetEl, mapGetter) => {
                 const btn = document.getElementById(btnId);
@@ -1291,11 +1344,9 @@ window.FixItDiscoveryMount = function () {
     const stage1DateInput = document.getElementById('discoveryDateInput');
     const stage1SlotInput = document.getElementById('discoverySlotInput');
     function syncStage1SlotState() {
-        if (!stage1DateInput || !stage1SlotInput) return;
-        const hasDate = stage1DateInput.value.trim() !== '';
-        stage1SlotInput.disabled = !hasDate;
-        stage1SlotInput.title = hasDate ? '' : 'Choose a Preferred Date first';
-        if (!hasDate) stage1SlotInput.value = '';
+        if (!stage1SlotInput) return;
+        stage1SlotInput.disabled = false;
+        stage1SlotInput.title = '';
     }
     syncStage1SlotState();
     stage1DateInput?.addEventListener('change', () => { syncStage1SlotState(); relockStepsAfterStep1(); });
@@ -1374,6 +1425,50 @@ window.FixItDiscoveryMount = function () {
     ['step2Barangay', 'step2Street', 'step2Landmark'].forEach(id => {
         document.getElementById(id)?.addEventListener('change', relockStepsAfterStep1);
     });
+    (() => {
+        const photoInput = document.getElementById('step2JobPhoto');
+        const errorBox = document.getElementById('step2JobPhotoError');
+        const previewBox = document.getElementById('step2JobPhotoPreview');
+        const thumbImg = document.getElementById('step2JobPhotoThumb');
+        const nameEl = document.getElementById('step2JobPhotoName');
+        const sizeEl = document.getElementById('step2JobPhotoSize');
+        const removeBtn = document.getElementById('btnRemoveStep2JobPhoto');
+        let previewUrl = null;
+        const maxBytes = 5 * 1024 * 1024;
+        const allowedMime = new Set(['image/jpeg', 'image/png', 'image/webp']);
+        const allowedExt = /\.(jpe?g|png|webp)$/i;
+        function clearPhoto(keepError = false) {
+            if (previewUrl) { URL.revokeObjectURL(previewUrl); previewUrl = null; }
+            if (photoInput) photoInput.value = '';
+            if (previewBox) previewBox.hidden = true;
+            if (!keepError && errorBox) { errorBox.hidden = true; errorBox.textContent = ''; }
+        }
+        photoInput?.addEventListener('change', () => {
+            const file = photoInput.files?.[0];
+            if (!file) { clearPhoto(false); return; }
+            if (!allowedMime.has(file.type) || !allowedExt.test(file.name || '')) {
+                clearPhoto(true);
+                if (errorBox) { errorBox.textContent = 'Unsupported file type. Please choose a JPG, PNG, or WebP image.'; errorBox.hidden = false; }
+                return;
+            }
+            if (file.size < 1 || file.size > maxBytes) {
+                clearPhoto(true);
+                if (errorBox) { errorBox.textContent = 'Photo exceeds the 5 MB size limit. Please choose a smaller image.'; errorBox.hidden = false; }
+                return;
+            }
+            if (errorBox) { errorBox.hidden = true; errorBox.textContent = ''; }
+            if (previewUrl) URL.revokeObjectURL(previewUrl);
+            previewUrl = URL.createObjectURL(file);
+            if (thumbImg) thumbImg.src = previewUrl;
+            if (nameEl) nameEl.textContent = file.name;
+            if (sizeEl) {
+                const kb = file.size / 1024;
+                sizeEl.textContent = kb >= 1024 ? (kb / 1024).toFixed(2) + ' MB' : Math.max(1, Math.round(kb)) + ' KB';
+            }
+            if (previewBox) previewBox.hidden = false;
+        });
+        removeBtn?.addEventListener('click', () => clearPhoto(false));
+    })();
     document.getElementById('btnFindAppointmentSuggestions')?.addEventListener('click', findAppointmentSuggestions);
     const clearSuggestionChoices = () => {
         ++suggestionSequence;
